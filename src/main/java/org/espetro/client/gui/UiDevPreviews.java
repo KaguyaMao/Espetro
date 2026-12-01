@@ -26,13 +26,15 @@ final class UiDevPreviews {
         return Commands.literal("dev")
             .executes(context -> openLater(-1))
             .then(Commands.literal("list").executes(context -> {
-                context.getSource().sendSuccess(() -> Component.literal("round_end, round_details, round_scoreboard"), false);
+                context.getSource().sendSuccess(() -> Component.literal("round_end, round_details, round_scoreboard, tactical_panel, lobby"), false);
                 return 1;
             }))
             .then(Commands.literal("open")
                 .then(Commands.literal("round_end").executes(context -> openLater(0)))
                 .then(Commands.literal("round_details").executes(context -> openLater(1)))
-                .then(Commands.literal("round_scoreboard").executes(context -> openLater(2))));
+                .then(Commands.literal("round_scoreboard").executes(context -> openLater(2)))
+                .then(Commands.literal("tactical_panel").executes(context -> openLater(3)))
+                .then(Commands.literal("lobby").executes(context -> openLater(4))));
     }
 
     private static int openLater(int page) {
@@ -59,6 +61,8 @@ final class UiDevPreviews {
                 case "round_end" -> 0;
                 case "round_details" -> 1;
                 case "round_scoreboard" -> 2;
+                case "tactical_panel" -> 3;
+                case "lobby" -> 4;
                 default -> -1;
             };
             open(event.getScreen(), page);
@@ -68,7 +72,15 @@ final class UiDevPreviews {
     private static void open(Screen parent, int page) {
         var mc = Minecraft.getInstance();
         var catalogue = new Catalogue(parent);
-        mc.setScreen(page < 0 ? catalogue : sample(catalogue, page));
+        mc.setScreen(page < 0 ? catalogue : preview(catalogue, page));
+    }
+
+    private static Screen preview(Screen parent, int page) {
+        return switch (page) {
+            case 3 -> TacticalPanelDevPreview.create(parent);
+            case 4 -> new LobbyScreen(parent, true);
+            default -> sample(parent, page);
+        };
     }
 
     private static RoundEndScreen sample(Screen parent, int page) {
@@ -118,10 +130,10 @@ final class UiDevPreviews {
             this.parent = parent;
         }
         @Override protected void init() {
-            String[] names = {"结算 · 摘要", "结算 · 详情", "结算 · 计分板"};
+            String[] names = {"结算 · 摘要", "结算 · 详情", "结算 · 计分板", "战术面板", "主城 J 菜单"};
             for (int i = 0; i < names.length; i++) {
                 int page = i;
-                addRenderableWidget(Button.builder(Component.literal(names[i]), b -> minecraft.setScreen(sample(this, page)))
+                addRenderableWidget(Button.builder(Component.literal(names[i]), b -> minecraft.setScreen(preview(this, page)))
                     .bounds(width / 2 - 64, height / 2 - 48 + i * 24, 128, 20).build());
             }
         }

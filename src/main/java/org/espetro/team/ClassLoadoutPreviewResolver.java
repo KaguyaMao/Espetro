@@ -64,9 +64,16 @@ public final class ClassLoadoutPreviewResolver {
         public final ItemStack feet;
         public final ItemStack mainHand;
         public final ItemStack offHand;
+        public final List<ItemStack> inventory;
 
         public Preview(ItemStack head, ItemStack chest, ItemStack legs, ItemStack feet,
                        ItemStack mainHand, ItemStack offHand) {
+            this(head, chest, legs, feet, mainHand, offHand, List.of());
+        }
+
+        private Preview(ItemStack head, ItemStack chest, ItemStack legs, ItemStack feet,
+                        ItemStack mainHand, ItemStack offHand, List<ItemStack> inventory) {
+            this.inventory = inventory.stream().map(ItemStack::copy).toList();
             this.head = head == null ? ItemStack.EMPTY : head;
             this.chest = chest == null ? ItemStack.EMPTY : chest;
             this.legs = legs == null ? ItemStack.EMPTY : legs;
@@ -89,7 +96,7 @@ public final class ClassLoadoutPreviewResolver {
                 legs.isEmpty() ? ItemStack.EMPTY : legs.copy(),
                 feet.isEmpty() ? ItemStack.EMPTY : feet.copy(),
                 mainHand.isEmpty() ? ItemStack.EMPTY : mainHand.copy(),
-                offHand.isEmpty() ? ItemStack.EMPTY : offHand.copy());
+                offHand.isEmpty() ? ItemStack.EMPTY : offHand.copy(), inventory);
         }
 
         public ItemStack bySlot(EquipmentSlot slot) {
@@ -278,7 +285,9 @@ public final class ClassLoadoutPreviewResolver {
             mainHand = tempInventory.hotbarSlot0().copy();
         }
 
-        return new Preview(head, chest, legs, feet, mainHand, offHand);
+        int firstBackpackSlot = mainHandExplicit.isEmpty() ? 1 : 0;
+        return new Preview(head, chest, legs, feet, mainHand, offHand,
+            tempInventory.slots.stream().skip(firstBackpackSlot).filter(stack -> !stack.isEmpty()).toList());
     }
 
     // ==================== 内部辅助 ====================

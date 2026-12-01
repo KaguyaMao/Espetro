@@ -28,7 +28,7 @@ import java.util.UUID;
  */
 public class NetworkManager {
 
-    public static final String PROTOCOL_VERSION = "1.41";
+    public static final String PROTOCOL_VERSION = "1.43";
 
     /** 投票卡片载具行只记一次日志，避免每次下发刷屏。 */
     private static final java.util.Set<String> VEHICLE_LINE_LOGGED =
@@ -515,6 +515,12 @@ public class NetworkManager {
         NET.registerMessage(nextId(), FriendlyVehiclesPacket.class,
             FriendlyVehiclesPacket::write, FriendlyVehiclesPacket::read,
             FriendlyVehiclesPacket::handle);
+        NET.registerMessage(nextId(), LobbyQueryPacket.class, LobbyQueryPacket::write,
+            LobbyQueryPacket::read, LobbyQueryPacket::handle,
+            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER));
+        NET.registerMessage(nextId(), LobbyQueryPacket.Response.class, LobbyQueryPacket.Response::write,
+            LobbyQueryPacket.Response::read, LobbyQueryPacket.Response::handle,
+            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         // 注册总数与协议版本一起打印：客户端出现 "invalid discriminator byte N" 时，
         // 这里的 N 必须小于本行打印的数量，否则说明客户端 jar 是旧的。
         org.espetro.Espetro.LOGGER.info(
@@ -1610,7 +1616,7 @@ public class NetworkManager {
                             variant.id, variant.name, variant.description, variant.maxPlayers, vCount,
                             new UnifiedDeployScreenPacket.LoadoutPreview(
                                 preview.head, preview.chest, preview.legs, preview.feet,
-                                preview.mainHand, preview.offHand)));
+                                preview.mainHand, preview.offHand, preview.inventory)));
                     }
                 }
                 classList.add(new UnifiedDeployScreenPacket.ClassInfo(
@@ -1728,7 +1734,8 @@ public class NetworkManager {
             java.util.Objects.toString(
                 ClassCountManager.getInstance().getPlayerClass(player.getUUID()), ""),
             org.espetro.team.FreeUnlockManager.isEnabled()
-        );
+        ).withPresentation(ClassCountManager.getInstance().getPlayerVariant(player.getUUID()),
+            factionData == null ? "" : factionData.flagImage);
 
         NET.send(PacketDistributor.PLAYER.with(() -> player), packet);
         NET.send(PacketDistributor.PLAYER.with(() -> player),
@@ -1871,7 +1878,8 @@ public class NetworkManager {
             commanderNames,
             GameConfig.getTeammateNameTagDistance(),
             java.util.Objects.toString(
-                ClassCountManager.getInstance().getPlayerClass(player.getUUID()), "")
+                ClassCountManager.getInstance().getPlayerClass(player.getUUID()), ""),
+            ClassCountManager.getInstance().getPlayerVariant(player.getUUID())
         );
         NET.send(PacketDistributor.PLAYER.with(() -> player), packet);
     }
@@ -2076,10 +2084,12 @@ public class NetworkManager {
                                           int resultLevel, boolean attackerTimedOut) {
         MinecraftServer server = Espetro.getServer();
         if (server == null) return;
+        var report = org.espetro.team.TroopCountManager.getInstance().finishReport();
+        org.espetro.team.LobbyArchive.finish(server, winner, attackTickets, defendTickets, report);
         RoundEndPacket packet = new RoundEndPacket(winner, seconds,
             winnerShowName, loserShowName, attackTickets, defendTickets,
             resultLevel, attackerTimedOut,
-            org.espetro.team.TroopCountManager.getInstance().finishReport());
+            report.forPublicDisplay());
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             NET.send(PacketDistributor.PLAYER.with(() -> player), packet);
         }

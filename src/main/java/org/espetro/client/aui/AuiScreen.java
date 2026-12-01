@@ -382,8 +382,9 @@ public abstract class AuiScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
-        if (root != null && root.onMouseScroll(mouseX, mouseY, delta)) {
-            return true;
+        if (root != null) {
+            root.updateFocusState(0, 0, (int) mouseX, (int) mouseY);
+            if (root.onMouseScroll(mouseX, mouseY, delta)) return true;
         }
         return super.mouseScrolled(mouseX, mouseY, delta);
     }

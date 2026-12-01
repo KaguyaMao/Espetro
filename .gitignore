@@ -41,3 +41,9 @@ tools/mcsm-deploy.js
 
 # 旧版临时目录
 /build/tmp/
+
+# 反编译/解包调研产物（本地临时，不入库）
+/jarx/
+/net/
+/design/**/*.javap.txt
+/m2*.txt

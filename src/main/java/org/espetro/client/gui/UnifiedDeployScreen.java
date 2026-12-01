@@ -37,8 +37,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private int lastSkillSignature = Integer.MIN_VALUE;
     private static final int CLASS_BTN_H = 22;
     private static final int CLASS_ICON_SIZE = 17;
-    private static final int TITLE_H = 35;
-    private static final int STATUS_BAR_H = 13;
+    private static final int TITLE_H = 27;
     private static final int MAP_FOOTER_H = BTN_H + 8;
     private static final int SECTION_TITLE_H = 10;
     private static final int INNER_PADDING = 3;
@@ -103,7 +102,12 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     /** 禁用态：比常态更淡的玻璃底，禁用按钮依然可见。 */
     private static int btnBgDisabledColor() { return UiTheme.CONTROL_DISABLED; }
     private static int classBgUnavailableColor() { return UiTheme.ATTACK_SOFT; }
-    private static int classBgSelectedColor() { return UiTheme.SIGNAL_YELLOW; }
+    private static int classBgSelectedColor() { return UiTheme.withAlpha(UiTheme.SIGNAL_YELLOW, 0xA0); }
+
+    private int classButtonTint(UnifiedDeployScreenPacket.ClassInfo role) {
+        if (Objects.equals(pendingClassId, role.classId)) return UiTheme.withAlpha(UiTheme.TEXTURE_WHITE, 0x58);
+        return isSelectedClass(role) ? classBgSelectedColor() : 0;
+    }
     private static int classBorderUnavailableColor() { return UiTheme.withAlpha(UiTheme.ATTACK, 0x8C); }
     private static int btnTextColor() { return UiTheme.TEXT; }
     /** 重新部署按钮：警示色系（需二次确认）。 */
@@ -119,15 +123,17 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private static final Pattern COORDINATE_PATTERN =
         Pattern.compile("[-+]?\\d+(?:\\.\\d+)?");
     private static final ResourceLocation HAB_ICON =
-        ResourceLocation.fromNamespaceAndPath("espetro", "textures/gui/squad/hab.png");
+        ResourceLocation.fromNamespaceAndPath("espoints", "textures/gui/map/hab.png");
     private static final ResourceLocation RALLY_ICON =
-        ResourceLocation.fromNamespaceAndPath("espetro", "textures/gui/squad/rally.png");
+        ResourceLocation.fromNamespaceAndPath("espoints", "textures/gui/map/rally.png");
+    private static final ResourceLocation BASE_ICON =
+        ResourceLocation.fromNamespaceAndPath("espetro", "textures/gui/tactical/base.png");
 
     // 数据字段
     private final String factionId;
     private final String factionName;
     private final String factionDescription;
-    private final String factionIcon;
+    private final String factionFlag;
     private final List<UnifiedDeployScreenPacket.ClassInfo> classes;
     private final Map<String, Integer> classCounts;
     private final Map<String, Map<String, Integer>> variantCounts = new HashMap<>();
@@ -148,6 +154,21 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private long classSwitchCooldownEndsAt;
     /** 服务端明确下发的本人职业 ID，不再从可能延迟的小队成员列表反推。 */
     private String selectedClassId;
+    private String selectedVariantId;
+    private TacticalPanelDevPreview devPreview;
+
+    UnifiedDeployScreen devPreview(TacticalPanelDevPreview preview) {
+        devPreview = preview;
+        MAP_SETTING_VALUES = LIVE_MAP_SETTING_VALUES.clone();
+        setTutorialPreviewMode(true);
+        return this;
+    }
+
+    private String pendingClassId;
+    private String submittedClassId;
+    private String submittedVariantId;
+    private boolean inventoryExpanded;
+    private int inventoryScroll;
     private int lastDisplayedClassSwitchCooldown = -1;
     private boolean lastClassSelectionLocationAllowed;
     private GovernanceStatePacket governanceState = ClientGovernanceState.get();
@@ -160,7 +181,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         CLASS,
         DEPLOY,
         MAP_CONTROLS,
-        STATUS
     }
     private final EnumSet<Section> dirtySections = EnumSet.noneOf(Section.class);
 
@@ -248,7 +268,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private EspButton outpostRedeployButton;
     private EspButton confirmDeployButton;
     private PlainText classTitleText;
-    private PlainText statusText;
     private PlainText statusTimerText;
     /** 右上角倒计时正下方的兵力行（事件驱动 setText，不 rebuild）。 */
     private PlainText troopCountText;
@@ -264,11 +283,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private String pendingDeployPosition;
     private String pendingDeployCommand;
     private final Set<Integer> expandedSquadIds = new HashSet<>();
-    private int variantPopupClassIndex = -1;
-    private int variantPopupX;
-    private int variantPopupY;
-    private int variantPopupH;
-    private int variantPopupScroll;
     private int lastMouseX;
     private int lastMouseY;
 
@@ -279,9 +293,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private int activePreviewClassIndex = -1;
     private String activePreviewVariantId = null;
     /** 鼠标离开所有预览目标后的宽限截止时刻（epoch ms）；0 表示未在宽限中。 */
-    private long previewGraceDeadlineMs = 0L;
     /** 宽限过短时，鼠标在职业格间移动会频繁在战术地图/预览间切换，右侧整块闪烁。 */
-    private static final long PREVIEW_GRACE_MS = 350L;
 
     // ===== 滚轮列表 =====
     private ScrollableList classScrollList;
@@ -300,7 +312,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private GuiElement classSectionRoot;
     private GuiElement deploySectionRoot;
     private GuiElement mapControlsRoot;
-    private GuiElement statusSectionRoot;
 
     // ===== 区域边界 =====
     private int leftX, leftY, leftW, leftH;
@@ -315,7 +326,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         this.factionId = data.getFactionId();
         this.factionName = data.getFactionName();
         this.factionDescription = data.getFactionDescription();
-        this.factionIcon = data.getFactionIcon();
+        this.factionFlag = data.getFactionFlag();
         this.classes = new ArrayList<>(data.getClasses());
         this.classCounts = new HashMap<>(data.getClassCounts());
         replaceVariantCounts(data.getVariantCounts());
@@ -333,8 +344,10 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             data.getVehicles() == null ? List.of() : data.getVehicles());
         this.vehicleInfoReceivedAtMs = System.currentTimeMillis();
         this.mySquadId = data.getMySquadId();
+        if (mySquadId >= 0) expandedSquadIds.add(mySquadId);
         this.team = data.getTeam();
         this.selectedClassId = normalizeSelectedClassId(data.getSelectedClassId());
+        this.selectedVariantId = data.getSelectedVariantId();
         this.waitingForDeploySelection = data.isWaitingForDeploySelection();
         this.outpostRedeployCooldownEndsAt = System.currentTimeMillis()
             + data.getOutpostRedeployCooldownRemaining() * 1000L;
@@ -438,7 +451,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         bastions.clear();
         bastions.addAll(next);
         if (structureChanged) {
-            invalidateSections(Section.DEPLOY, Section.STATUS);
+            invalidateSections(Section.DEPLOY, Section.SQUAD);
             return;
         }
         // 结构相同：只刷新 Rally/HAB 时间戳与 label。
@@ -583,22 +596,30 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             return;
         }
         if (classGridChanged) {
-            closeVariantPopup();
             activePreviewClassIndex = -1;
             activePreviewVariantId = null;
-            previewGraceDeadlineMs = 0L;
             invalidateSections(Section.CLASS);
             return;
         }
         refreshClassButtons();
     }
 
-    public void updateSelectedClass(String updatedSelectedClassId) {
+    public void updateSelectedClass(String updatedSelectedClassId, String updatedVariantId) {
         String next = normalizeSelectedClassId(updatedSelectedClassId);
-        if (Objects.equals(this.selectedClassId, next)) {
+        boolean confirmed = submittedClassId != null && Objects.equals(submittedClassId, next)
+            && Objects.equals(submittedVariantId, updatedVariantId);
+        if (confirmed) {
+            if (Objects.equals(pendingClassId, submittedClassId)) pendingClassId = null;
+            submittedClassId = null;
+            submittedVariantId = null;
+        }
+        if (!confirmed && Objects.equals(this.selectedClassId, next) && Objects.equals(selectedVariantId, updatedVariantId)) {
             return;
         }
         this.selectedClassId = next;
+        this.selectedVariantId = updatedVariantId;
+        computeRegions();
+        rebuildDeploySection();
         refreshDeployButtonStates();
         refreshClassButtons();
     }
@@ -674,7 +695,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         anchorDeployTimer(seconds);
         refreshTitleTimer();
         if (statusLayoutChanged) {
-            invalidateSections(Section.STATUS);
+            invalidateSections(Section.SQUAD);
         }
     }
 
@@ -726,9 +747,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         closeFireteamContextMenu();
         // 成员职业、人数或结构变化都只重建班组区域，其他区域保持原树不动。
         invalidateSections(Section.SQUAD);
-        if (statusText != null) {
-            statusText.setText(buildStatusText());
-        }
         // 入队状态会影响职业按钮是否可用，但无需重建职业网格。
         refreshClassButtons();
     }
@@ -927,6 +945,9 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             disabledTextColor = text;
         }
 
+        private String squadBadge;
+        private boolean ownSquadBadge;
+
         @Override
         public boolean onMouseClick(int mx, int my, int button) {
             if (button != 0 || !isVisible() || !hasFocus()) return false;
@@ -952,12 +973,13 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             boolean selected = selectedColor != 0;
             // 选中态永远按"可用"渲染：职业一旦被选中，即便当前人数已满或冷却中也不灰显。
             boolean displayEnabled = enabled || selected;
-            int fill = selected ? selectedColor
+            int fill = selected && !selectedOverlay ? selectedColor
                 : !displayEnabled ? disabledColor : hovered ? hoverColor : normalColor;
             if (selected && selectedColor == UiTheme.SIGNAL_YELLOW) {
                 graphics.fill(bx, by, bx + bw, by + bh, UiTheme.SIGNAL_YELLOW);
             } else {
                 UiPaint.glassPanel(graphics, bx, by, bw, bh, fill);
+                if (selectedOverlay) UiPaint.glassPanel(graphics, bx, by, bw, bh, selectedColor);
             }
 
             int textCol = selected && selectedColor == UiTheme.SIGNAL_YELLOW
@@ -973,11 +995,16 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                 if (!displayEnabled) {
                     graphics.setColor(0.45f, 0.45f, 0.45f, 1.0f);
                 }
-                graphics.blit(icon, bx + 2, by + (bh - drawnIconSize) / 2,
+                int iconX = label.isEmpty() && rightLabel.isEmpty() ? bx + (bw - drawnIconSize) / 2 : bx + 2;
+                graphics.blit(icon, iconX, by + (bh - drawnIconSize) / 2,
                     drawnIconSize, drawnIconSize, 0.0f, 0.0f,
                     iconTextureWidth, iconTextureHeight, iconTextureWidth, iconTextureHeight);
                 graphics.setColor(1.0f, 1.0f, 1.0f, 1.0f);
                 contentLeft = bx + drawnIconSize + 4;
+            }
+            if (squadBadge != null) {
+                TacticalHud.drawSquadBadge(graphics, bx + 3, by + (bh - 11) / 2, squadBadge, ownSquadBadge, 1);
+                contentLeft += 14;
             }
             int rightLabelWidth = rightLabel.isEmpty() ? 0 : Math.round(
                 Minecraft.getInstance().font.width(
@@ -1046,12 +1073,15 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             int bx = x + getX();
             int by = y + getY();
             if (hasFocus()) graphics.fill(bx, by, bx + getWidth(), by + getHeight(), UiTheme.CONTROL_HOVER);
+            int status = HcrTacticalMapBridge.rosterStatus(member.uuid);
+            if (status == 2) graphics.fill(bx + 3, by, bx + getWidth(), by + getHeight(), 0x79912D2D);
+            TacticalHud.drawRosterStatus(graphics, status, bx + getWidth() - 10, by + (getHeight() - 8) / 2, 1);
             TacticalHud.drawFireteamBar(graphics, bx, by, getHeight(), groupColor, joinsPrevious, joinsNext, 1f);
             TacticalHud.drawHead(graphics, Minecraft.getInstance(), member.uuid, bx + 5, by + 2, 1f);
             if (classIcon != null) TacticalHud.drawRoleIcon(graphics, classIcon, bx + 16, by + 1, UiTheme.WORLD_TEXT);
             else TacticalHud.drawRole(graphics, member.uuid, member.className, bx + 16, by + 1, UiTheme.WORLD_TEXT);
             int textX = bx + 29;
-            int limit = Math.max(0, (int) ((getWidth() - 31) / SQUAD_MEMBER_TEXT_SCALE));
+            int limit = Math.max(0, (int) ((getWidth() - 42) / SQUAD_MEMBER_TEXT_SCALE));
             String label = member.playerName + " | " + (member.className.isBlank() ? "未选择职业" : member.className);
             String drawn = EspetroAuiWidgets.trimToWidth(label, limit);
             drawScaledString(graphics, drawn, textX, by + 3, btnTextColor(), SQUAD_MEMBER_TEXT_SCALE);
@@ -1091,7 +1121,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         var squad = ownSquad();
         var self = findLocalSquadMember();
         if (drag == null || list == null || squad == null || self == null || drag.squadId() != squad.id
-            || !inside((int) x, (int) y, list.getX(), list.getY(), list.getWidth() - 6, list.getHeight())) return null;
+            || !inside((int) x, (int) y, list.getX(), list.getY(), list.getWidth(), list.getHeight())) return null;
         var target = squad.members.stream().filter(member -> member.uuid.equals(drag.memberId())).findFirst().orElse(null);
         if (target == null || !canDragSquadMember(squad.id, target)) return null;
         int localY = (int) y - list.getY() + (int) list.getOffset();
@@ -1126,7 +1156,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             var list = squadScrollList;
             var block = drop.block();
             int x = list.getX() + FIRETEAM_GUTTER;
-            int x2 = list.getX() + list.getWidth() - 6;
+            int x2 = list.getX() + list.getWidth();
             int top = list.getY() + block.y() - (int) list.getOffset();
             int color = TacticalHud.fireteamColor(block.team().toNetwork());
             graphics.enableScissor(list.getX(), list.getY(), x2, list.getY() + list.getHeight());
@@ -1263,13 +1293,20 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         private String text;
         private int color;
 
+        private final float scale;
+
         PlainText(int x, int y, String text, int color) {
+            this(x, y, text, color, UI_TEXT_SCALE);
+        }
+
+        PlainText(int x, int y, String text, int color, float scale) {
             super(x, y,
                 Math.max(1, Math.round(Minecraft.getInstance().font.width(
-                    EspetroAuiWidgets.stripFormatting(text)) * UI_TEXT_SCALE)),
-                Math.max(1, Math.round(Minecraft.getInstance().font.lineHeight * UI_TEXT_SCALE)));
+                    EspetroAuiWidgets.stripFormatting(text)) * scale)),
+                Math.max(1, Math.round(Minecraft.getInstance().font.lineHeight * scale)));
             this.text = text;
             this.color = color;
+            this.scale = scale;
         }
 
         void setColor(int c) { color = c; }
@@ -1284,7 +1321,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         @Override
         public void draw(GuiGraphics graphics, int x, int y, int w, int h, int mx, int my, float tick) {
             if (!isVisible()) return;
-            drawScaledString(graphics, text, x + getX(), y + getY(), color, UI_TEXT_SCALE);
+            drawScaledString(graphics, text, x + getX(), y + getY(), color, scale);
         }
     }
 
@@ -1343,7 +1380,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         this.outpostRedeployButton = null;
         this.confirmDeployButton = null;
         this.classTitleText = null;
-        this.statusText = null;
         this.statusTimerText = null;
         this.troopCountText = null;
         this.phaseTitleText = null;
@@ -1364,12 +1400,8 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         if (combatColumnVisible) {
             // 同上：中列底色由 renderBeforeMenu 动态绘制
         }
-        root.addChild(new GuiRect(mapX, mapY + Math.max(0, mapH - MAP_FOOTER_H),
-            mapW, MAP_FOOTER_H, panelMapFooterBgColor()));
-
         squadSectionRoot = new GuiElement(0, 0, this.width, this.height);
         mapControlsRoot = new GuiElement(0, 0, this.width, this.height);
-        statusSectionRoot = new GuiElement(0, 0, this.width, this.height);
 
         root.addChild(squadSectionRoot);
         buildSquadSection(squadSectionRoot);
@@ -1389,8 +1421,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         }
         root.addChild(mapControlsRoot);
         buildMapPanel(mapControlsRoot);
-        root.addChild(statusSectionRoot);
-        buildStatusBar(statusSectionRoot);
         fireteamContextRoot = new GuiElement(0, 0, this.width, this.height);
         fireteamContextRoot.setVisible(false);
         root.addChild(fireteamContextRoot);
@@ -1435,9 +1465,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             }
             if (pending.contains(Section.MAP_CONTROLS)) {
                 rebuildMapControls();
-            }
-            if (pending.contains(Section.STATUS)) {
-                rebuildStatusSection();
             }
         });
     }
@@ -1494,83 +1521,65 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         buildMapPanel(mapControlsRoot);
     }
 
-    private void rebuildStatusSection() {
-        if (statusSectionRoot == null) {
-            return;
-        }
-        statusText = null;
-        outpostRedeployButton = null;
-        statusSectionRoot.clearChildren();
-        buildStatusBar(statusSectionRoot);
-    }
-
     /** 计算所有区域的坐标和尺寸 */
     private void computeRegions() {
-        int usableH = this.height - TITLE_H - STATUS_BAR_H - 6;
-        leftX = 4;
-        leftY = TITLE_H + 2;
-        leftW = Math.max(88, Math.min(190, (int) (this.width * 0.22f)));
+        int gap = 3;
+        int availableH = Math.max(1, this.height - TITLE_H - gap * 2);
+        int minSide = Math.min(88, this.width / 4);
+        int usableH = Math.max(1, Math.min(availableH, this.width - 2 * minSide - 4 * gap));
+        leftW = Math.max(1, (this.width - usableH - 4 * gap) / 2);
+        leftX = gap;
+        leftY = this.height - gap - usableH;
         leftH = usableH;
-
-        centerX = leftX + leftW + 4;
-        centerY = leftY;
-        // 职业选择 + 部署点栏：仅等待部署（含死亡重选部署点）时可见，宽度收窄为原
-        // 布局的 3/4，把空间让给右侧地图；玩家已部署进入战局后该栏隐藏
-        // （centerW=0），地图自动向左扩展占满剩余宽度。死亡后服务端把
-        // waiting 置回 true 并重推部署面板，本栏随之重新显示。
-        int centerFullW = Math.max(132, Math.min(260, (int) (this.width * 0.31f)));
-        centerW = waitingForDeploySelection ? centerFullW * 3 / 4 : 0;
-        centerH = usableH;
-
-        mapX = centerX + centerW + 4;
+        mapX = leftX + leftW + gap;
         mapY = leftY;
-        mapW = this.width - mapX - 4;
+        mapW = waitingForDeploySelection ? usableH : this.width - mapX - gap;
         mapH = usableH;
+        centerX = mapX + mapW + gap;
+        centerY = leftY;
+        centerW = waitingForDeploySelection ? leftW : 0;
+        centerH = usableH;
 
         squadAreaX = leftX + INNER_PADDING;
         squadAreaY = leftY + INNER_PADDING;
         squadAreaW = leftW - INNER_PADDING * 2;
         squadAreaH = usableH - INNER_PADDING * 2;
 
-        int halfH = usableH / 2;
         classAreaX = centerX + INNER_PADDING;
         classAreaY = centerY + INNER_PADDING;
-        classAreaW = centerW - 2 * INNER_PADDING;
-        classAreaH = halfH - 2 * INNER_PADDING;
+        classAreaW = Math.max(1, centerW - 2 * INNER_PADDING);
+        var rows = classRows();
+        classAreaH = SECTION_TITLE_H + 3 + classGridHeight(rows, classGridIconSize(rows));
 
         deployAreaX = centerX + INNER_PADDING;
-        deployAreaY = centerY + halfH + 2;
+        int compactY = inventoryTitleY(detailsClass()) + 13 + inventorySlotSize();
+        int compactHeight = centerY + centerH - INNER_PADDING - compactY;
+        int extraRows = inventoryExpanded
+            ? Math.max(0, Math.min(4, (compactHeight - BTN_H - 35) / inventorySlotSize())) : 0;
+        deployAreaY = compactY + extraRows * inventorySlotSize();
         deployAreaW = centerW - 2 * INNER_PADDING;
-        deployAreaH = usableH - halfH - 2 * INNER_PADDING - 4;
+        deployAreaH = centerY + centerH - INNER_PADDING - deployAreaY;
     }
 
     // ---------- 标题行 ----------
     private void buildTitleBar() {
-        String teamColor = EspetroAuiWidgets.teamPrefix(team);
-        // Phase text — update dynamically by refreshTitleTimer()
-        phaseTitleText = new PlainText(5, 3,
-            "部署阶段 \u00a77| " + teamColor + "\u00a7l"
-                + factionIcon + " " + factionName,
-            UiTheme.TEXT);
+        phaseTitleText = new PlainText(32, 6, factionName, UiTheme.TEXT);
         root.addChild(phaseTitleText);
 
         String teamName = EspetroAuiWidgets.teamName(team);
         String sub = "\u00a7f" + teamName;
         if (factionDescription != null && !factionDescription.isEmpty())
             sub += " \u00a7f· " + factionDescription;
-        PlainText subtitle = new PlainText(5, 15,
+        PlainText subtitle = new PlainText(32, 16,
             EspetroAuiWidgets.trimToWidth(sub, Math.max(80, this.width - 16)), btnTextColor());
         root.addChild(subtitle);
 
-        PlainText hint = new PlainText(5, 25,
-            EspetroAuiWidgets.trimToWidth(
-                "\u00a77选择班组、职业与部署点，确认后等待部署",
-                Math.max(80, this.width - 16)), btnTextColor());
-        root.addChild(hint);
-
-        statusTimerText = new PlainText(this.width - 6, 4, "", UiTheme.GOLD);
+        float statScale = UI_TEXT_SCALE * .85f;
+        int textHeight = Math.round(Minecraft.getInstance().font.lineHeight * statScale);
+        int statOffset = (6 - textHeight + 1) / 2 + 1;
+        statusTimerText = new PlainText(this.width / 2 + 3, 16 + statOffset, "", UiTheme.TEXT, statScale);
         root.addChild(statusTimerText);
-        troopCountText = new PlainText(this.width - 16, 16, "", UiTheme.TEXT);
+        troopCountText = new PlainText(this.width / 2 + 3, 7 + statOffset, "", UiTheme.TEXT, statScale);
         root.addChild(troopCountText);
         refreshTitleTimer();
         updateTroopLabel(TroopCountOverlay.getDisplayLine());
@@ -1581,15 +1590,13 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
      */
     public void updateTroopLabel(String line) {
         if (troopCountText == null) return;
-        String text = line == null ? "" : line;
-        troopCountText.setText(text);
-        if (text.isEmpty()) {
-            troopCountText.setX(this.width - 6);
+        if (devPreview != null) {
+            troopCountText.setText("265");
             return;
         }
-        int w = Math.round(Minecraft.getInstance().font.width(text) * UI_TEXT_SCALE);
-        troopCountText.setX(this.width - w - 6);
-        troopCountText.setY(16);
+        int tickets = "ATTACK".equals(team) ? TroopCountOverlay.getAttackTroops()
+            : TroopCountOverlay.getDefendTroops();
+        troopCountText.setText(line == null ? "-" : Integer.toString(tickets));
     }
 
     private int teamAccentColor() {
@@ -1608,7 +1615,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         // 底部动作行：改版后固定 1 行（需求 7/9）
         // 未入队：[创建小队(1/5 宽·1 倍行高·绿底)] [黄色队伍类型上拉] [名称输入框(等高)]
         // 已入队：[退出小队(同位置同尺寸)]，队长时右侧追加 [解散] [锁定/解锁]（黑半透底）
-        int actionsH = squadActionHeight();
+        int actionsH = squadActionHeight() + 2 + redeployRowHeight();
         int listY = sy + SECTION_TITLE_H + 1;
         int listH = areaH - SECTION_TITLE_H - actionsH - 5;
 
@@ -1623,8 +1630,31 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         squadActionY = sy + areaH - actionsH;
         squadActionW = areaW;
         rebuildSquadActions();
+        int redeployY = sy + areaH - redeployRowHeight();
+        boolean outpostAvailable = deployTimeRemaining >= 0 && "DEFEND".equals(team)
+            && bastions.stream().anyMatch(UnifiedDeployScreenPacket.BastionItem::isOutpost);
+        int redeployWidth = outpostAvailable ? areaW / 2 : areaW;
+        EspButton redeploy = new EspButton(sx, redeployY, redeployWidth, redeployRowHeight(), "重新部署",
+            this::openRedeployConfirm);
+        redeploy.normalColor = redeployBgNormalColor();
+        redeploy.hoverColor = redeployBgHoverColor();
+        redeploy.setTextScale(UI_TEXT_SCALE);
+        redeploy.setEnabled(!waitingForDeploySelection);
+        sectionRoot.addChild(redeploy);
+        outpostRedeployButton = null;
+        if (outpostAvailable) {
+            outpostRedeployButton = new EspButton(sx + redeployWidth + 2, redeployY,
+                areaW - redeployWidth - 2, redeployRowHeight(), buildRedeployLabel(), () -> {
+                    var player = Minecraft.getInstance().player;
+                    if (player != null) player.connection.sendCommand("outpost redeploy");
+                });
+            outpostRedeployButton.setPlainBlack();
+            outpostRedeployButton.setTextScale(UI_TEXT_SCALE);
+            outpostRedeployButton.setEnabled(!waitingForDeploySelection && getRedeployCooldownRemaining() == 0);
+            sectionRoot.addChild(outpostRedeployButton);
+        }
 
-        int rowW = areaW - 6;
+        int rowW = areaW;
         int rowY = 0;
         for (var squad : squads) {
             boolean mine = squad.id == mySquadId;
@@ -1634,24 +1664,25 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             boolean showJoin = !inSquad();
             int titleW = showJoin ? Math.max(40, rowW - SQUAD_JOIN_BTN_W - 2) : rowW;
             String disclosure = expanded ? "\u00a7f\u25bc" : "\u00a7f\u25b6";
-            String state = mine ? "\u00a7a\u25cf" : squad.isLocked ? "\u00a7c\u25a0" : "\u00a77\u25cb";
-            String label = disclosure + " " + state + " \u00a7f" + squad.displayId + ". " + squad.name
-                + " \u00a77" + squad.memberCount + "/" + squad.maxMembers;
+                String label = disclosure + " " + squad.name;
             EspButton button = new EspButton(0, rowY, titleW, SQUAD_TITLE_ROW_H,
                 label, () -> toggleSquadExpanded(squad.id));
+            button.squadBadge = Integer.toString(squad.displayId);
+            button.ownSquadBadge = mine;
             button.setTextScale(SQUAD_TEXT_SCALE);
             button.setCenteredText(false);
+            button.setRightLabel(squad.memberCount + "/" + squad.maxMembers);
             button.setPlainBlack();   // 需求 6：原"有边框、没底色" → 无边框 + 黑半透底
             // \u884c\u6700\u53f3\u4fa7\u663e\u793a\u5fd7\u613f/\u73ed\u7ec4\u7c7b\u522b\uff08\u521b\u5efa\u65f6\u9009\u62e9\u7684 category\uff09\u3002
             String category = squad.categoryDisplayName;
             if (category != null && !category.isBlank()
                 && !"none".equalsIgnoreCase(squad.categoryId)
                 && !"\u65e0".equals(category)) {
-                button.setRightLabel("\u00a7e" + category);
+                button.setRightLabel("\u00a77" + category + "  " + squad.memberCount + "/" + squad.maxMembers);
             }
             if (mine) {
-                button.normalColor = UiTheme.POSITIVE_SOFT;
-                button.hoverColor = UiTheme.withAlpha(UiTheme.POSITIVE, 0x24);
+                button.normalColor = UiTheme.CONTROL_SELECTED;
+                button.hoverColor = UiTheme.CONTROL_HOVER;
             }
             squadScrollList.addChild(button);
             if (showJoin) {
@@ -1693,7 +1724,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                     .toList();
                 if (members.isEmpty() && (self == null || !self.leader)) continue;
 
-                int blockHeight = FIRETEAM_DROP_TOP + Math.max(1, members.size()) * SQUAD_MEMBER_ROW_H;
+                int blockHeight = Math.max(1, members.size()) * SQUAD_MEMBER_ROW_H;
                 int groupColor = TacticalHud.fireteamColor(ft.toNetwork());
                 var block = new FireteamBlock(squad.id, ft, rowY, blockHeight);
                 fireteamBlocks.add(block);
@@ -1701,19 +1732,19 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                     @Override
                     public void draw(GuiGraphics g, int x, int y, int w, int h, int mx, int my, float tick) {
                         var font = Minecraft.getInstance().font;
-                        g.drawString(font, ft.label(), x + 2,
-                            y + getY() + FIRETEAM_DROP_TOP + (getHeight() - FIRETEAM_DROP_TOP - font.lineHeight) / 2,
+                        g.drawString(font, ft.label(), x + (FIRETEAM_GUTTER - font.width(ft.label())) / 2,
+                            y + getY() + (getHeight() - font.lineHeight) / 2,
                             groupColor, true);
                     }
                 });
-                int memberY = rowY + FIRETEAM_DROP_TOP;
+                int memberY = rowY;
                 for (int index = 0; index < members.size(); index++) {
                     squadScrollList.addChild(new SquadMemberRow(FIRETEAM_GUTTER, memberY,
                         rowW - FIRETEAM_GUTTER, members.get(index), squad.id, groupColor,
                         index > 0, index + 1 < members.size()));
                     memberY += SQUAD_MEMBER_ROW_H;
                 }
-                rowY += blockHeight + SQUAD_ROW_GAP;
+                rowY += blockHeight;
             }
         }
         if (squads.isEmpty()) {
@@ -1722,6 +1753,8 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     }
 
     /** 底部动作行高度：等于动作按钮高度 = 1 倍行高（本轮需求 2：由 2 倍行高减半）。 */
+    private int redeployRowHeight() { return BTN_H; }
+
     private int squadActionHeight() {
         return SQUAD_ROW_H * SQUAD_CREATE_BTN_H_MUL;
     }
@@ -2109,9 +2142,10 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         boolean scrollable = count > VEHICLE_POPUP_MAX_ROWS;
         int w = Math.max(96, Math.min(VEHICLE_POPUP_W, this.width - 8));
         int listH = visibleRows * rowH;
-        int h = listH + 4;
+        int headerH = 18;
+        int h = listH + headerH + 4;
         int px = Math.max(2, Math.min(this.width - w - 2,
-            vehicleInfoButtonX + vehicleInfoButtonW - w));
+            mapX + mapW - 3 - w));
         int py = vehicleInfoButtonY - h - 2;   // 上拉：贴在按钮上方
         if (py < 2) {
             // 上方放不下（按钮太靠上）时退化为下拉，保证菜单完整可见
@@ -2128,33 +2162,32 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                 return true;
             }
         });
-        vehicleInfoRoot.addChild(EspetroAuiWidgets.panel(px, py, w, h, UiTheme.GLASS_PANEL, UiTheme.HAIRLINE_STRONG));
+        vehicleInfoRoot.addChild(new GuiRect(px, py, w, h, MAP_INFO_SURFACE));
+        vehicleInfoRoot.addChild(new PlainText(px + 8, py + 6, "载具信息", UiTheme.TEXT));
 
-        vehicleInfoScrollList = new ScrollableList(px + 2, py + 2, w - 4, listH)
+        vehicleInfoScrollList = new ScrollableList(px + 6, py + headerH, w - 12, listH)
             .setScrollStep(rowH)
             .setAlwaysShowScrollbar(scrollable);
         vehicleInfoRoot.addChild(vehicleInfoScrollList);
 
         if (vehicleInfos.isEmpty()) {
-            EspButton empty = new EspButton(2, 0, w - 6, rowH - 1,
+            EspButton empty = new EspButton(2, 0, w - 16, rowH - 1,
                 "\u00a77当前编制暂无载具信息", null);
             empty.setTextScale(UI_TEXT_SCALE);
             empty.setCenteredText(false);
-            empty.setPlainBlack();
+            empty.setTransparentIdle();
             empty.setEnabled(false);
             vehicleInfoScrollList.addChild(empty);
             return;
         }
-        int rowW = w - 6 - (scrollable ? 6 : 0);   // 滚动时给滚动条留位
+        int rowW = w - 16 - (scrollable ? 6 : 0);   // 滚动时给滚动条留位
         int y = 0;
         for (UnifiedDeployScreenPacket.VehicleInfo vehicle : vehicleInfos) {
             EspButton row = new EspButton(2, y, rowW, rowH - 1,
                 vehicleInfoRowLabel(vehicle), null);
             row.setTextScale(UI_TEXT_SCALE);
             row.setCenteredText(false);
-            row.setPlainBlack();
-            // 就绪（未满、无冷却）的行加一层淡金高亮，对应菜单的"选中/可用项高亮"
-            row.setSelected(vehicleReady(vehicle), vehicleRowReadyTintColor());
+            row.setTransparentIdle();
             vehicleInfoScrollList.addChild(row);
             vehicleInfoRowButtons.add(row);
             vehicleInfoRowVehicles.add(vehicle);
@@ -2181,8 +2214,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         for (int i = 0; i < vehicleInfoRowButtons.size(); i++) {
             UnifiedDeployScreenPacket.VehicleInfo vehicle = vehicleInfoRowVehicles.get(i);
             vehicleInfoRowButtons.get(i).setLabel(vehicleInfoRowLabel(vehicle));
-            vehicleInfoRowButtons.get(i).setSelected(
-                vehicleReady(vehicle), vehicleRowReadyTintColor());
         }
     }
 
@@ -2275,7 +2306,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
      * 对战阶段按阵亡规则扣除兵力，部署阶段不扣。
      */
     private void openRedeployConfirm() {
-        boolean battle = ClientGameState.getCurrentPhase() == GamePhase.BATTLE;
+        boolean battle = devPreview != null || ClientGameState.getCurrentPhase() == GamePhase.BATTLE;
         openSquadConfirm("重新部署",
             battle
                 ? "对战阶段重新部署会立刻阵亡，并按本职业扣除兵力。确定重新部署？"
@@ -2290,7 +2321,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         if (squadConfirmRoot == null) {
             return;
         }
-        closeVariantPopup();
         closeFireteamContextMenu();
         closeSquadCategoryPopup();
         squadConfirmTitle = title == null ? "" : title;
@@ -2394,16 +2424,10 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         return true;
     }
 
-    // ---------- 职业选择（中上，5行网格）----------
-    private static final int ICON_BTN = 15;          // 按钮边长 = 2/3 * CLASS_BTN_H
-    /** 需求 3-4：图标间距由 2px 收紧到 1px，职业按钮排列更紧密。 */
-    private static final int ICON_GRID_GAP = 1;      // 图标间距
-    /** 需求 3-4：行标宽度同步收紧（15px 分类图标 + 1px 间隙）。 */
-    private static final int ROW_LABEL_W = 17;       // 行标宽度（放宽以容纳职业分类图标）
-    /** 需求 3-4：图标行之间的额外垂直间隙（实际排间距 = ICON_GRID_GAP + 此值 = 3px）。 */
-    private static final int CLASS_ROW_EXTRA_GAP = 2;
-    /** 需求 3-1：排间分隔线相对下一排顶部的上移量：1px 细线落在上一排图标下沿。 */
-    private static final int CLASS_ROW_DIVIDER_LIFT = 3;
+    private static final int ICON_BTN = 13;
+    private static final int ICON_GRID_GAP = 1;
+    private static final int CLASS_ROW_GAP = 4;
+
     /** 职业分类图标：命令支援 / 直接战斗 / 火力支援 / 专业兵（黄色渲染）。 */
     private static final ResourceLocation[] ROW_CATEGORY_ICONS = {
         ResourceLocation.fromNamespaceAndPath("espetro", "textures/gui/roles/role_category_commandsupport.png"),
@@ -2412,99 +2436,70 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         ResourceLocation.fromNamespaceAndPath("espetro", "textures/gui/roles/role_category_specialist.png"),
     };
 
-    private void buildClassSection(GuiElement sectionRoot) {
-        int sx = classAreaX, sy = classAreaY;
-        int areaW = classAreaW, areaH = classAreaH;
+    private List<List<UnifiedDeployScreenPacket.ClassInfo>> classRows() {
+        List<List<UnifiedDeployScreenPacket.ClassInfo>> rows = List.of(
+            new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        for (var role : classes) {
+            int category = role.row >= 1 && role.row <= 4 ? role.row - 1 : 3;
+            rows.get(category).add(role);
+        }
+        return rows;
+    }
 
-        classTitleText = new PlainText(sx, sy, buildClassTitle(), UiTheme.GOLD);
+    private int classGridIconSize(List<List<UnifiedDeployScreenPacket.ClassInfo>> rows) {
+        int maxRoles = rows.stream().mapToInt(List::size).max().orElse(0);
+        return Math.max(9, Math.min(ICON_BTN, classAreaW / (maxRoles + 1) - ICON_GRID_GAP));
+    }
+
+    private int classGridColumns(int size) {
+        return Math.max(1, (classAreaW - size - 2) / (size + ICON_GRID_GAP));
+    }
+
+    private int classRowHeight(int count, int size) {
+        int columns = classGridColumns(size);
+        return Math.max(1, (count + columns - 1) / columns) * (size + ICON_GRID_GAP) - ICON_GRID_GAP;
+    }
+
+    private int classGridHeight(List<List<UnifiedDeployScreenPacket.ClassInfo>> rows, int size) {
+        return rows.stream().mapToInt(row -> classRowHeight(row.size(), size)).sum()
+            + (rows.size() - 1) * CLASS_ROW_GAP;
+    }
+
+    private void buildClassSection(GuiElement sectionRoot) {
+        classTitleText = new PlainText(classAreaX, classAreaY, buildClassTitle(), UiTheme.GOLD);
         sectionRoot.addChild(classTitleText);
         lastDisplayedClassSwitchCooldown = getClassSwitchCooldownRemaining();
         lastClassSelectionLocationAllowed = isClassSelectionLocationAllowed();
 
-        int listY = sy + SECTION_TITLE_H + 1;
-        int listH = areaH - SECTION_TITLE_H - 2;
-        classScrollList = new ScrollableList(sx, listY, areaW, listH)
-            .setScrollStep(ICON_BTN + ICON_GRID_GAP)
-            .setAlwaysShowScrollbar(true);
+        var rows = classRows();
+        int size = classGridIconSize(rows);
+        int step = size + ICON_GRID_GAP;
+        int columns = classGridColumns(size);
+        classScrollList = new ScrollableList(classAreaX, classAreaY + SECTION_TITLE_H + 1,
+            classAreaW, classGridHeight(rows, size)).hideScrollbar();
         sectionRoot.addChild(classScrollList);
         classButtons.clear();
         classButtonToClassIndex.clear();
 
-        int contentW = areaW - SCROLLBAR_RESERVED_W;
-        int cols = Math.max(1, (contentW - ROW_LABEL_W) / (ICON_BTN + ICON_GRID_GAP));
-
-        // 按 row 分组（1-5 为步兵行，0 为其它）
-        java.util.Map<Integer, java.util.List<UnifiedDeployScreenPacket.ClassInfo>> rows = new java.util.LinkedHashMap<>();
-        for (int r = 1; r <= 5; r++) rows.put(r, new java.util.ArrayList<>());
-        java.util.List<UnifiedDeployScreenPacket.ClassInfo> otherClasses = new java.util.ArrayList<>();
-        for (var cls : classes) {
-            if (cls.row >= 1 && cls.row <= 5) rows.get(cls.row).add(cls);
-            else otherClasses.add(cls);
-        }
-
-        int gy = 0;
-        for (int r = 1; r <= 5; r++) {
-            var rowList = rows.get(r);
-            if (rowList.isEmpty()) continue;
-            // 排与排之间一条细白线（第一排之前不画）
-            // 需求 3-1：上一轮曾加粗到 2px，本轮按要求"只移动、不加粗"
-            if (gy > 0) {
-                // 需求 3-1：恢复 1px 细线，并整体上移到上一排图标下沿
-                // （不再压在排间空隙里；颜色与横跨宽度保持不变）。
-                classScrollList.addChild(new Divider(0, gy - CLASS_ROW_DIVIDER_LIFT,
-                    contentW, UiTheme.HAIRLINE_STRONG, 1));
+        int rowY = 0;
+        for (int category = 0; category < rows.size(); category++) {
+            var row = rows.get(category);
+            classScrollList.addChild(new CategoryIcon(ROW_CATEGORY_ICONS[category], 0, rowY, size));
+            for (int index = 0; index < row.size(); index++) {
+                int x = size + 2 + index % columns * step;
+                int y = rowY + index / columns * step;
+                addClassIconButton(row.get(index), x, y, size);
             }
-            // 该排左侧的分类图标（黄色渲染），图标之后就是这一排的职业按钮
-            if (r >= 1 && r <= ROW_CATEGORY_ICONS.length) {
-                classScrollList.addChild(new CategoryIcon(ROW_CATEGORY_ICONS[r - 1], 1, gy, ICON_BTN));
+            rowY += classRowHeight(row.size(), size);
+            if (category + 1 < rows.size()) {
+                classScrollList.addChild(new Divider(0, rowY + (CLASS_ROW_GAP - 1) / 2,
+                    classAreaW, UiTheme.HAIRLINE_STRONG, 1));
+                rowY += CLASS_ROW_GAP;
             }
-            for (int i = 0; i < rowList.size(); i++) {
-                int col = i % cols;
-                int bx = ROW_LABEL_W + col * (ICON_BTN + ICON_GRID_GAP);
-                int by = gy + (i / cols) * (ICON_BTN + ICON_GRID_GAP);
-                addClassIconButton(rowList.get(i), rowList, bx, by, ICON_BTN);
-            }
-            gy += ((rowList.size() + cols - 1) / cols) * (ICON_BTN + ICON_GRID_GAP)
-                + CLASS_ROW_EXTRA_GAP;
-        }
-
-        // row=0 职业（载具兵等）紧凑列表
-        for (var cls : otherClasses) {
-            int count = classCounts.getOrDefault(cls.classId, cls.currentCount);
-            boolean disabled = isClassButtonDisabled(cls);
-            boolean emphasizeRed = isClassEmphasizeRed(cls, disabled);
-            String label = "\u00a7f" + cls.name;
-            String right = buildClassCountRightLabel(cls, emphasizeRed);
-
-            EspButton btn = new EspButton(0, gy, contentW, ICON_BTN + 2, label,
-                () -> selectClass(classes.indexOf(cls)));
-            btn.setTransparentIdle();   // 职业栏保持透明（仅悬停高亮 / 选中淡黄）
-            btn.setSelected(isSelectedClass(cls), classBgSelectedColor());
-            btn.setIcon(RoleIconResources.resolve(cls.iconImage, cls.icon),
-                RoleIconResources.TEXTURE_SIZE, RoleIconResources.TEXTURE_SIZE);
-            btn.setIconSize(ICON_BTN);
-            btn.setRightLabel(right);
-            btn.setCenteredText(false);
-            btn.setEnabled(!disabled);
-            btn.setDisabledAction(() -> selectClass(classes.indexOf(cls)));
-            if (disabled) {
-                boolean coolingDown = getClassSwitchCooldownRemaining() > 0;
-                // 需求 3-4：职业按钮任何状态都不铺底色（禁用只靠图标变暗 + 文字变色）
-                btn.setDisabledStyle(
-                    UiTheme.TRANSPARENT,
-                    coolingDown ? UiTheme.TEXT_DISABLED : classBorderUnavailableColor(),
-                    coolingDown ? UiTheme.TEXT_THIRD : UiTheme.ATTACK);
-            }
-            classScrollList.addChild(btn);
-            classButtons.add(btn);
-            classButtonToClassIndex.put(btn, classes.indexOf(cls));
-            // 需求 3-4：紧凑职业行之间的空隙由 4px 收到 1px（按钮高 = ICON_BTN + 2）
-            gy += ICON_BTN + 2 + ICON_GRID_GAP;
         }
     }
 
     private void addClassIconButton(UnifiedDeployScreenPacket.ClassInfo cls,
-                                     java.util.List<UnifiedDeployScreenPacket.ClassInfo> rowList,
                                      int bx, int by, int size) {
         int clsIdx = classes.indexOf(cls);
         boolean disabled = isClassButtonDisabled(cls);
@@ -2512,7 +2507,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
 
         EspButton btn = new EspButton(bx, by, size, size, "", () -> selectClass(clsIdx));
         btn.setTransparentIdle();   // 职业栏保持透明（仅悬停高亮 / 选中淡黄）
-        btn.setSelected(isSelectedClass(cls), classBgSelectedColor());
+        btn.setSelected(true, classButtonTint(cls));
         btn.setIcon(RoleIconResources.resolve(cls.iconImage, cls.icon),
             RoleIconResources.TEXTURE_SIZE, RoleIconResources.TEXTURE_SIZE);
         btn.setIconSize(size - 2);
@@ -2523,7 +2518,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             boolean coolingDown = getClassSwitchCooldownRemaining() > 0;
             // 需求 3-4：职业按钮任何状态都不铺底色（禁用只靠图标变暗 + 文字变色）
             btn.setDisabledStyle(
-                UiTheme.TRANSPARENT,
+                UiTheme.ATTACK_SOFT,
                 coolingDown ? UiTheme.TEXT_DISABLED : classBorderUnavailableColor(),
                 coolingDown ? UiTheme.TEXT_THIRD : UiTheme.ATTACK);
         }
@@ -2560,18 +2555,21 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         deployButtonHabAvailableAt.clear();
         deployButtonHabActivationSeconds.clear();
         int btnW = areaW - SCROLLBAR_RESERVED_W - 4;
-        int btnSpacing = 1;
+        int btnSpacing = 0;
         int row = 0;
 
         // 主基地
-        if (hasDeployPoint) {
-            String deployLabel = "\u00a7e\u25c6 主基地 \u00a77(" + deployPointPos + ")";
+        if (hasDeployPoint && bastions.stream().noneMatch(item -> item.isMain()
+                && java.util.Arrays.equals(parseDeploymentCoordinates(item.pos), parseDeploymentCoordinates(deployPointPos)))) {
+            String deployLabel = "主基地";
             String deployCommand = "bastion deploy";
             EspButton btn = new EspButton(
                 2, row * (BTN_H + btnSpacing), btnW, BTN_H,
                 deployLabel,
                 () -> selectDeploymentPoint(deployPointPos, deployCommand)
             );
+            btn.setIcon(BASE_ICON, 128, 128);
+            btn.setRightLabel(deploymentGridAddress(deployPointPos));
             btn.setEnabled(waitingForDeploySelection);
             registerDeployButton(btn, deployPointPos, deployCommand, deployLabel, 0L, deployLabel, 0);
             row++;
@@ -2582,13 +2580,15 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             final var bid = b.id;
             if (b.isMain()) {
                 String deployCmd = "bastion deploy " + (b.getMainIndex() + 1);
-                String deployLabel = "\u00a7e\u25c6 " + b.name
+                String deployLabel = b.name
                     + (b.status.isBlank() ? "" : " \u00a77[" + b.status + "]");
                 EspButton mainButton = new EspButton(
                     2, row * (BTN_H + btnSpacing), btnW, BTN_H,
                     deployLabel,
                     () -> selectDeploymentPoint(b.pos, deployCmd)
                 );
+                mainButton.setIcon(BASE_ICON, 128, 128);
+                mainButton.setRightLabel(deploymentGridAddress(b.pos));
                 mainButton.setEnabled(waitingForDeploySelection);
                 registerDeployButton(mainButton, b.pos, deployCmd, deployLabel,
                     0L, deployLabel, 0);
@@ -2610,7 +2610,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                 String cmd = "bastion select " + bid;
                 String markerColor = b.isRally() ? "\u00a7a" : "\u00a79";
                 String marker = b.isRally() ? "\u2691 " : "\u25a0 ";
-                String nameCore = markerColor + marker + b.name;
+                String nameCore = b.name;
                 long waveAt = b.isRally() ? b.nextWaveAtEpochMs : 0L;
                 // HAB 激活倒计时使用客户端本地计时，不再依赖静态 status 字符串
                 String habActivationPart = b.isRally() ? ""
@@ -2637,7 +2637,8 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                     () -> selectDeploymentPoint(b.pos, cmd)
                 );
                 btn.setIcon(b.isRally() ? RALLY_ICON : HAB_ICON,
-                    b.isRally() ? 256 : 128, 128);
+                    128, 128);
+                btn.setRightLabel(deploymentGridAddress(b.pos));
                 btn.setEnabled(waitingForDeploySelection && habReady);
                 if (waitingForDeploySelection && !habReady) {
                     final String habCountdown = (b.habAvailableAtEpochMs > 0L && !habReady)
@@ -2675,6 +2676,8 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private void registerDeployButton(EspButton button, String positionText, String command,
                                       String baseLabel, long nextWaveAtEpochMs, String nameCore,
                                       int waveSeconds) {
+        button.setCenteredText(false);
+        button.setRightLabel(deploymentGridAddress(positionText));
         deployScrollList.addChild(button);
         deployButtons.add(button);
         deployButtonPositions.put(button, positionText);
@@ -2953,6 +2956,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         }
         // 仅更新 Rally 个人冷却文案，不重建部署区域。
         refreshRallyWaveLabels();
+        deployButtonPositions.forEach((button, position) -> button.setRightLabel(deploymentGridAddress(position)));
         // 更新 HAB 激活倒计时文案，激活完成后自动启用按钮。
         refreshHabActivationLabels();
         refreshConfirmDeployButton();
@@ -2987,7 +2991,8 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     @Override
     public void removed() {
         squadDrag = null;
-        clearPendingDeploySelection();
+        if (devPreview == null) clearPendingDeploySelection();
+        else devPreview.close();
         previewRenderer.clear();
         closeSquadCategoryPopup();
         closeVehicleInfoPopup();
@@ -3176,40 +3181,28 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         int nextX = bx;
 
         GovernanceStatePacket.TeamState state = activeGovernance();
-        boolean battle = ClientGameState.getCurrentPhase() == GamePhase.BATTLE;
+        boolean battle = devPreview != null || ClientGameState.getCurrentPhase() == GamePhase.BATTLE;
         boolean idle = state == null || "IDLE".equals(state.state);
 
         if (battle && idle) {
-            EspButton impeach = new EspButton(nextX, by, 56, BTN_H, "\u00a7c发起弹劾",
+            EspButton impeach = new EspButton(squadAreaX + squadAreaW - 52, squadAreaY - 1, 52, SECTION_TITLE_H + 1, "\u00a7c发起弹劾",
                 () -> NetworkManager.sendGovernanceAction(
                     GovernanceActionPacket.Action.START_IMPEACHMENT, null));
             impeach.setTextScale(UI_TEXT_SCALE);
             impeach.setPlainBlack();   // 需求 6：原"有边框、没底色" → 无边框 + 黑半透底
             sectionRoot.addChild(impeach);
-            nextX += 60;
         }
         if (battle) {
-            // 需求 3-3：原「载具信息」按钮（点击打开独立载具窗口）改为面板内上拉菜单入口
-            buildVehicleInfoButton(sectionRoot, nextX, by);
-            nextX += 68;
+            vehicleInfoButtonX = mapX + mapW - 4 * MAP_TOOL_SIZE - 3;
+            vehicleInfoButtonY = mapY + mapH - MAP_TOOL_SIZE - 3;
+            vehicleInfoButtonW = MAP_TOOL_SIZE;
+            vehicleInfoButtonH = MAP_TOOL_SIZE;
             // bug 修复：弹层若开着 → 就地重建并重新贴靠到新按钮位置（保持打开与滚动位置）
             refreshVehicleInfoPopupLayout(true);
         } else {
             // 已不在对战阶段、按钮消失：关闭弹层，避免留下无主浮层
             closeVehicleInfoPopup();
         }
-
-        // 重新部署（红色，载具信息右侧）：立刻阵亡并重选部署点；
-        // 对战阶段按阵亡规则扣兵力，部署阶段不扣。需二次确认。
-        EspButton redeploy = new EspButton(nextX, by, 72, BTN_H, "\u00a7f\u00a7l重新部署",
-            this::openRedeployConfirm);
-        redeploy.setTextScale(UI_TEXT_SCALE);
-        // 需求 6：原本就有底色（红色）→ 只去掉边框，底色保留
-        redeploy.normalColor = redeployBgNormalColor();
-        redeploy.hoverColor = redeployBgHoverColor();
-        redeploy.setEnabled(!waitingForDeploySelection);
-        sectionRoot.addChild(redeploy);
-        nextX += 76;
 
         if (idle) {
             return;
@@ -3344,31 +3337,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         return null;
     }
 
-    // ---------- 底部状态栏 ----------
-    private void buildStatusBar(GuiElement sectionRoot) {
-        int barY = this.height - STATUS_BAR_H;
-        sectionRoot.addChild(new GuiRect(0, barY, this.width, STATUS_BAR_H,
-            UiTheme.alpha(chromeBgColor(), 0.92f)));
-
-        statusText = new PlainText(5, barY + 3, buildStatusText(), btnTextColor());
-        sectionRoot.addChild(statusText);
-
-        boolean hasOutpost = bastions.stream().anyMatch(UnifiedDeployScreenPacket.BastionItem::isOutpost);
-        if (deployTimeRemaining >= 0 && "DEFEND".equals(team) && hasOutpost) {
-            // 「前哨重部署」：比地图页脚的通用「重新部署」更长，宽度放宽避免文案被裁
-            int redeployW = 78;
-            outpostRedeployButton = new EspButton(
-                this.width - redeployW - 4, barY + 1, redeployW, STATUS_BAR_H - 2,
-                buildRedeployLabel(),
-                () -> { var p = Minecraft.getInstance().player; if (p != null) p.connection.sendCommand("outpost redeploy"); }
-            );
-            outpostRedeployButton.setPlainBlack();   // 需求 6：原"有边框、没底色" → 无边框 + 黑半透底
-            outpostRedeployButton.setEnabled(
-                !waitingForDeploySelection && getRedeployCooldownRemaining() == 0);
-            sectionRoot.addChild(outpostRedeployButton);
-        }
-    }
-
     private String buildDeployTitle() {
         return "部署点";
     }
@@ -3409,15 +3377,15 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             && (phase == GamePhase.DEPLOYING || phase == GamePhase.BATTLE)
             ? " \u00a78· \u00a7e" + objectiveMode
             : "";
-        String factionPart = "\u00a77| " + teamColor + "\u00a7l" + factionIcon + " " + factionName;
-        String title = EspetroAuiWidgets.trimToWidth(
-            phaseName + modePart + " " + factionPart, Math.max(80, this.width - 96));
-        phaseTitleText.setText(title);
+        phaseTitleText.setText(EspetroAuiWidgets.trimToWidth(factionName,
+            Math.max(40, this.width / 2 - 42)));
 
         // 右上角倒计时
         int battleRemaining = ClientGameState.getBattleTimeRemaining();
         String timer;
-        if (phase == GamePhase.BATTLE && battleRemaining >= 0) {
+        if (devPreview != null) {
+            timer = "21:48";
+        } else if (phase == GamePhase.BATTLE && battleRemaining >= 0) {
             timer = formatTime(battleRemaining);
         } else if (deployTimeRemaining >= 0) {
             timer = formatTime(deployTimeRemaining);
@@ -3427,24 +3395,11 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         statusTimerText.setText(timer);
         int timerWidth = Math.round(
             Minecraft.getInstance().font.width(timer) * UI_TEXT_SCALE);
-        statusTimerText.setX(this.width - timerWidth - 6);
+
         // 兵力贴在时间正下方
         if (troopCountText != null) {
             updateTroopLabel(TroopCountOverlay.getDisplayLine());
         }
-    }
-
-    private String buildStatusText() {
-        String teamColor = EspetroAuiWidgets.teamPrefix(team);
-        String teamName = EspetroAuiWidgets.teamName(team);
-        String squadStr = "";
-        for (var squad : squads) {
-            if (squad.id == mySquadId) {
-                squadStr = " | \u00a7a" + squad.name;
-                break;
-            }
-        }
-        return teamColor + teamName + squadStr + " \u00a7f| " + factionName;
     }
 
     /** 本地玩家是否已有职业（由服务端按接收玩家独立同步）。 */
@@ -3465,7 +3420,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             // 选中的重生点：保持黑底，只叠一层很淡的白，避免整块变亮抢视线
             button.setSelected(pendingDeployPosition != null
                 && pendingDeployPosition.equals(position),
-                UiTheme.CONTROL_SELECTED, true);
+                UiTheme.withAlpha(UiTheme.TEXTURE_WHITE, 0x5C), true);
             if (waitingForDeploySelection && ready && !hasClass) {
                 button.setDisabledAction(() ->
                     EspetroTipNotifier.showDenial("未选择职业", "请先选择职业，再选择部署点。"));
@@ -3541,22 +3496,351 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         return baseLabel + suffix;
     }
 
+    private static final int MAP_INFO_SURFACE = 0xEC19201D;
+    private static final int MAP_TOOL_SIZE = 18;
+    private static final String[] MAP_TOOL_ICONS = {"info", "vehicles", "legend", "tickets", "settings"};
+    private static final String[] MAP_TOOL_TITLES = {"地图信息", "载具信息", "图例", "兵力价值", "地图设置"};
+    private static final String[] MAP_SETTING_ICONS = {"spawn", "fob", "supply", "roles", "grid", "links", "scale"};
+    private static final String[] MAP_SETTING_TITLES = {"重生点显示", "FOB 半径显示", "前哨补给资源显示",
+        "玩家兵种可见", "网格可见度", "据点连线可见度", "地图图标缩放比例"};
+    private static final double[] LIVE_MAP_SETTING_VALUES = {1, 1, 1, 1, 1, 1, 1};
+    private double[] MAP_SETTING_VALUES = LIVE_MAP_SETTING_VALUES;
+    private int activeMapTool = -1;
+    private int activeMapSlider = -1;
+    private boolean draggingMapSlider;
+
+    private String deploymentGridAddress(String position) {
+        if (devPreview != null) return devPreview.gridAddress(position);
+        double[] coords = parseDeploymentCoordinates(position);
+        String address = coords == null ? "" : HcrTacticalMapBridge.gridAddress(coords[0], coords[1]);
+        return address.isBlank() ? "—" : address;
+    }
+
+    private static void drawPanelIcon(GuiGraphics graphics, String name, int x, int y, int size) {
+        graphics.blit(ResourceLocation.fromNamespaceAndPath("espetro", "textures/gui/tactical/" + name + ".png"),
+            x, y, size, size, 0, 0, size, size, size, size);
+    }
+
+    private boolean clickMapTools(int mx, int my) {
+        int right = mapX + mapW - 3;
+        int bottom = mapY + mapH - 3;
+        int top = bottom - MAP_TOOL_SIZE;
+        int toolbarLeft = right - MAP_TOOL_ICONS.length * MAP_TOOL_SIZE;
+        if (inside(mx, my, toolbarLeft, top, right - toolbarLeft, MAP_TOOL_SIZE)) {
+            int tool = (mx - toolbarLeft) / MAP_TOOL_SIZE;
+            boolean wasActive = activeMapTool == tool || tool == 1 && hasVehicleInfoPopup();
+            closeVehicleInfoPopup();
+            activeMapTool = wasActive ? -1 : tool;
+            activeMapSlider = -1;
+            if (tool == 1 && !wasActive) toggleVehicleInfoPopup();
+            return true;
+        }
+        int settingsX = right - MAP_TOOL_SIZE;
+        if (activeMapTool == 4 && mx >= settingsX && mx < right && my < top) {
+            int index = (top - 1 - my) / MAP_TOOL_SIZE;
+            if (index < MAP_SETTING_ICONS.length) {
+                if (index < 4) {
+                    MAP_SETTING_VALUES[index] = 1 - MAP_SETTING_VALUES[index];
+                    if (devPreview == null) HcrTacticalMapBridge.setDisplayOption(index, MAP_SETTING_VALUES[index]);
+                } else {
+                    activeMapSlider = activeMapSlider == index ? -1 : index;
+                }
+                return true;
+            }
+        }
+        if (activeMapTool == 4 && activeMapSlider >= 4) {
+            int y = top - (activeMapSlider + 1) * MAP_TOOL_SIZE;
+            if (inside(mx, my, settingsX - 144, y, 144, MAP_TOOL_SIZE)) {
+                draggingMapSlider = true;
+                updateMapSlider(mx);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void updateMapSlider(double mouseX) {
+        int track = mapX + mapW - 3 - MAP_TOOL_SIZE - 68;
+        double fraction = Math.max(0, Math.min(1, (mouseX - track) / 45.0));
+        double value = activeMapSlider == 6 ? 0.5 + fraction * 1.5 : fraction;
+        MAP_SETTING_VALUES[activeMapSlider] = value;
+        if (devPreview == null) HcrTacticalMapBridge.setDisplayOption(activeMapSlider, value);
+    }
+
+    public boolean blocksTacticalMapInput(double mx, double my) {
+        if (draggingMapSlider) return true;
+        int right = mapX + mapW - 3;
+        int top = mapY + mapH - 3 - MAP_TOOL_SIZE;
+        int x = (int) mx;
+        int y = (int) my;
+        if (inside(x, y, right - MAP_TOOL_ICONS.length * MAP_TOOL_SIZE, top,
+                MAP_TOOL_ICONS.length * MAP_TOOL_SIZE, MAP_TOOL_SIZE)) return true;
+        if (activeMapTool == 4) {
+            int settingsX = right - MAP_TOOL_SIZE;
+            if (inside(x, y, settingsX, top - 7 * MAP_TOOL_SIZE, MAP_TOOL_SIZE, 7 * MAP_TOOL_SIZE)) return true;
+            return activeMapSlider >= 4 && inside(x, y, settingsX - 144,
+                top - (activeMapSlider + 1) * MAP_TOOL_SIZE, 144, MAP_TOOL_SIZE);
+        }
+        if (activeMapTool == 0 || activeMapTool == 2 || activeMapTool == 3) {
+            int rows = activeMapTool == 2 ? 5 : 4;
+            return inside(x, y, Math.max(mapX, right - 156), top - rows * 15 - 25,
+                Math.min(156, right - mapX), rows * 15 + 25);
+        }
+        return hasVehicleInfoPopup() && vehicleInfoScrollList != null
+            && inside(x, y, vehicleInfoScrollList.getX(), vehicleInfoScrollList.getY(),
+                vehicleInfoScrollList.getWidth(), vehicleInfoScrollList.getHeight());
+    }
+
+    private void renderMapTools(GuiGraphics g, int mx, int my) {
+        if (!shouldRenderTacticalMap()) return;
+        int right = mapX + mapW - 3;
+        int top = mapY + mapH - 3 - MAP_TOOL_SIZE;
+        int x = right - MAP_TOOL_ICONS.length * MAP_TOOL_SIZE;
+        String tooltip = null;
+        for (int i = 0; i < MAP_TOOL_ICONS.length; i++) {
+            int bx = x + i * MAP_TOOL_SIZE;
+            boolean hover = inside(mx, my, bx, top, MAP_TOOL_SIZE, MAP_TOOL_SIZE);
+            g.fill(bx, top, bx + MAP_TOOL_SIZE, top + MAP_TOOL_SIZE,
+                activeMapTool == i ? 0x70C79C43 : hover ? 0xC03B4240 : 0x90131917);
+            if (i == 0) g.drawCenteredString(Minecraft.getInstance().font, "★", bx + 9, top + 5, UiTheme.TEXT);
+            else drawPanelIcon(g, MAP_TOOL_ICONS[i], bx + 3, top + 3, 12);
+            if (hover) tooltip = MAP_TOOL_TITLES[i];
+        }
+        if (activeMapTool == 4) {
+            int settingsX = right - MAP_TOOL_SIZE;
+            for (int i = 0; i < MAP_SETTING_ICONS.length; i++) {
+                int y = top - (i + 1) * MAP_TOOL_SIZE;
+                boolean hover = inside(mx, my, settingsX, y, MAP_TOOL_SIZE, MAP_TOOL_SIZE);
+                g.fill(settingsX, y, right, y + MAP_TOOL_SIZE,
+                    i < 4 && MAP_SETTING_VALUES[i] > 0 ? 0x70C79C43 : hover ? 0xC03B4240 : 0x90131917);
+                drawPanelIcon(g, MAP_SETTING_ICONS[i], settingsX + 3, y + 3, 12);
+                if (hover) tooltip = MAP_SETTING_TITLES[i];
+                if (activeMapSlider == i) {
+                    double value = MAP_SETTING_VALUES[i];
+                    double ratio = i == 6 ? (value - 0.5) / 1.5 : value;
+                    g.fill(settingsX - 144, y, settingsX, y + MAP_TOOL_SIZE, 0xE018201D);
+                    drawScaledString(g, MAP_SETTING_TITLES[i], settingsX - 140, y + 5, UiTheme.TEXT, 0.7f);
+                    g.fill(settingsX - 68, y + 8, settingsX - 23, y + 10, 0xFF808984);
+                    int handle = settingsX - 68 + (int) Math.round(ratio * 45);
+                    g.fill(handle - 1, y + 5, handle + 2, y + 13, UiTheme.TEXT);
+                    drawScaledString(g, String.format(java.util.Locale.ROOT, "%.1f", value),
+                        settingsX - 20, y + 5, UiTheme.TEXT, 0.7f);
+                }
+            }
+        } else if (activeMapTool == 0 || activeMapTool == 2 || activeMapTool == 3) {
+            renderMapToolInfo(g, right, top);
+        }
+        if (tooltip != null) g.renderTooltip(Minecraft.getInstance().font, Component.literal(tooltip), mx, my - 12);
+    }
+
+    private static final int VARIANT_BUTTON_H = 13;
+    private static final int INVENTORY_COLUMNS = 9;
+
+    private UnifiedDeployScreenPacket.ClassInfo detailsClass() {
+        String wanted = pendingClassId == null ? selectedClassId : pendingClassId;
+        return classes.stream().filter(role -> Objects.equals(role.classId, wanted)).findFirst().orElse(null);
+    }
+
+    private String preferredVariantId(UnifiedDeployScreenPacket.ClassInfo role) {
+        if (isSelectedClass(role) && selectedVariantId != null && !selectedVariantId.isBlank()) {
+            return selectedVariantId;
+        }
+        return resolveDefaultVariantId(role);
+    }
+
+    private int variantColumns() {
+        return Math.max(1, classAreaW / 33);
+    }
+
+    private int variantRows(UnifiedDeployScreenPacket.ClassInfo role) {
+        return role == null ? 1 : Math.max(1, (role.variants.size() + variantColumns() - 1) / variantColumns());
+    }
+
+    private int variantButtonY() {
+        return classAreaY + classAreaH + 11;
+    }
+
+    private int inventoryTitleY(UnifiedDeployScreenPacket.ClassInfo role) {
+        return variantButtonY() + variantRows(role) * VARIANT_BUTTON_H + 2;
+    }
+
+    private int inventorySlotSize() {
+        return Math.max(1, Math.min(16, classAreaW / INVENTORY_COLUMNS));
+    }
+
+    private int inventoryVisibleRows() {
+        int compactY = inventoryTitleY(detailsClass()) + 13 + inventorySlotSize();
+        return 1 + Math.max(0, (deployAreaY - compactY) / inventorySlotSize());
+    }
+
+    private int variantAt(UnifiedDeployScreenPacket.ClassInfo role, int x, int y) {
+        if (role == null || deploySectionRoot == null) return -1;
+        int width = classAreaW / variantColumns();
+        int top = variantButtonY();
+        if (!inside(x, y, classAreaX, top, width * variantColumns(), variantRows(role) * VARIANT_BUTTON_H)) return -1;
+        int index = (y - top) / VARIANT_BUTTON_H * variantColumns() + (x - classAreaX) / width;
+        return index < role.variants.size() ? index : -1;
+    }
+
+    private boolean availableVariant(UnifiedDeployScreenPacket.ClassInfo role, UnifiedDeployScreenPacket.VariantInfo variant) {
+        if (isSelectedClass(role) && Objects.equals(selectedVariantId, variant.variantId)) return true;
+        if (isClassButtonDisabled(role)) return false;
+        if (freeUnlockMode) return true;
+        int count = variantCounts.getOrDefault(role.classId, Collections.emptyMap())
+            .getOrDefault(variant.variantId, variant.currentCount);
+        return !role.strictCount || count < variant.maxPlayers;
+    }
+
+    private UnifiedDeployScreenPacket.LoadoutPreview selectedLoadout(UnifiedDeployScreenPacket.ClassInfo role) {
+        if (role == null || role.variants.isEmpty()) return null;
+        return role.variants.stream().filter(v -> Objects.equals(v.variantId, preferredVariantId(role)))
+            .findFirst().orElse(role.variants.get(0)).preview;
+    }
+
+    private List<net.minecraft.world.item.ItemStack> previewItems(UnifiedDeployScreenPacket.LoadoutPreview loadout) {
+        if (loadout == null) return List.of();
+        List<net.minecraft.world.item.ItemStack> items = new ArrayList<>();
+        for (var stack : List.of(loadout.mainHand, loadout.offHand)) {
+            if (!stack.isEmpty()) items.add(stack);
+        }
+        items.addAll(loadout.inventory);
+        return items;
+    }
+
+    private boolean clickVariantDetails(int mx, int my) {
+        var role = detailsClass();
+        if (deploySectionRoot == null) return false;
+        int index = variantAt(role, mx, my);
+        if (index >= 0) {
+            var variant = role.variants.get(index);
+            if (availableVariant(role, variant)) {
+                submittedClassId = role.classId;
+                submittedVariantId = variant.variantId;
+                if (devPreview != null) updateSelectedClass(role.classId, variant.variantId);
+                else ClassSelectionGui.selectClass(factionId, role.classId, variant.variantId);
+            } else {
+                EspetroTipNotifier.showDenial("无法选择变体", "该变体当前不可用");
+            }
+            return true;
+        }
+        if (previewItems(selectedLoadout(role)).size() > INVENTORY_COLUMNS
+            && inside(mx, my, classAreaX + classAreaW - 28, inventoryTitleY(role), 28, 10)) {
+            inventoryExpanded = !inventoryExpanded;
+            inventoryScroll = 0;
+            computeRegions();
+            rebuildDeploySection();
+            return true;
+        }
+        return false;
+    }
+
+    private net.minecraft.world.item.ItemStack renderLoadoutDetails(GuiGraphics g,
+            UnifiedDeployScreenPacket.LoadoutPreview hovered, int mouseX, int mouseY) {
+        var hoveredStack = net.minecraft.world.item.ItemStack.EMPTY;
+        var role = detailsClass();
+        drawScaledString(g, "职业变体", classAreaX, classAreaY + classAreaH + 1, UiTheme.TEXT, .8f);
+        if (role != null) {
+            int width = classAreaW / variantColumns();
+            for (int i = 0; i < role.variants.size(); i++) {
+                var variant = role.variants.get(i);
+                int x = classAreaX + i % variantColumns() * width;
+                int y = variantButtonY() + i / variantColumns() * VARIANT_BUTTON_H;
+                boolean selected = isSelectedClass(role) && Objects.equals(selectedVariantId, variant.variantId);
+                int fill = selected ? classBgSelectedColor()
+                    : availableVariant(role, variant) ? UiTheme.CONTROL_NORMAL : UiTheme.ATTACK_SOFT;
+                g.fill(x, y, x + width - 1, y + VARIANT_BUTTON_H - 1, fill);
+                drawScaledString(g, EspetroAuiWidgets.trimToWidth(variant.name, (int) ((width - 4) / .72)),
+                    x + 2, y + 3, UiTheme.TEXT, .72f);
+            }
+        }
+        int titleY = inventoryTitleY(role);
+        drawScaledString(g, "物品栏预览", classAreaX, titleY, UiTheme.TEXT, .8f);
+        var items = previewItems(hovered == null ? selectedLoadout(role) : hovered);
+        if (previewItems(selectedLoadout(role)).size() > INVENTORY_COLUMNS) {
+            int x = classAreaX + classAreaW - 28;
+            g.fill(x, titleY - 1, x + 28, titleY + 9, UiTheme.CONTROL_NORMAL);
+            drawScaledString(g, inventoryExpanded ? "收起" : "展开", x + 4, titleY, UiTheme.TEXT, .8f);
+        }
+        int slot = inventorySlotSize();
+        int shown = INVENTORY_COLUMNS * inventoryVisibleRows();
+        int offset = Math.min(inventoryScroll, maxInventoryScroll(items.size()));
+        for (int i = 0; i < shown; i++) {
+            int x = classAreaX + i % INVENTORY_COLUMNS * slot;
+            int y = titleY + 10 + i / INVENTORY_COLUMNS * slot;
+            g.fill(x, y, x + slot - 1, y + slot - 1, UiTheme.CONTROL_NORMAL);
+            if (i + offset >= items.size()) continue;
+            var stack = items.get(i + offset);
+            if (inside(mouseX, mouseY, x, y, slot, slot)) hoveredStack = stack;
+            g.pose().pushPose();
+            g.pose().translate(x + 1, y + 1, 0);
+            float scale = Math.max(1, slot - 2) / 16f;
+            g.pose().scale(scale, scale, 1);
+            g.renderItem(stack, 0, 0);
+            g.renderItemDecorations(Minecraft.getInstance().font, stack, 0, 0);
+            g.pose().popPose();
+        }
+        return hoveredStack;
+    }
+
+    private int maxInventoryScroll(int size) {
+        int rows = (size + INVENTORY_COLUMNS - 1) / INVENTORY_COLUMNS;
+        return Math.max(0, rows - inventoryVisibleRows()) * INVENTORY_COLUMNS;
+    }
+
+    private void renderMapToolInfo(GuiGraphics g, int right, int bottom) {
+        String[] lines = switch (activeMapTool) {
+            case 0 -> {
+                var radius = org.espetro.logistics.LogisticsConfig.get();
+                yield new String[] {String.valueOf(ClientGameState.getCurrentMapFolder()),
+                    ClientGameState.getObjectiveMode() + "  ·  " + EspetroAuiWidgets.teamName(team),
+                    "FOB 排除半径  " + Math.round(radius.radioExclusionRadius) + " 格",
+                    "FOB 施工半径  " + Math.round(radius.radioBuildRadius) + " 格"};
+            }
+            case 2 -> new String[] {"主基地", "小队集结点", "前哨基地 / 兵站", "友军载具", "玩家职业"};
+            default -> {
+                var role = detailsClass();
+                int infantry = role == null ? 1 : role.troopValue;
+                int commander = infantry + org.espetro.config.GameConfig.getCommanderDeathPenalty();
+                int fob = org.espetro.bastion.BastionManager.getInstance().getDestroyTroopPenalty();
+                yield new String[] {EspetroAuiWidgets.teamName(team) + "  ·  " + ClientGameState.getObjectiveMode(),
+                    "当前职业阵亡  −" + infantry, "指挥官额外阵亡扣分  −" + (commander - infantry),
+                    "前哨摧毁  −" + fob};
+            }
+        };
+        int x = Math.max(mapX, right - 156);
+        int y = bottom - lines.length * 15 - 25;
+        g.fill(x, y, right, bottom - 2, MAP_INFO_SURFACE);
+        g.drawString(Minecraft.getInstance().font, MAP_TOOL_TITLES[activeMapTool], x + 8, y + 6, UiTheme.TEXT);
+        for (int i = 0; i < lines.length; i++) {
+            int rowY = y + 21 + i * 15;
+            if (activeMapTool == 2) {
+                String[] textures = {"mainspawn", "rally", "hab", "truck", "soldier"};
+                g.blit(ResourceLocation.fromNamespaceAndPath("espoints", "textures/gui/map/" + textures[i] + ".png"),
+                    x + 8, rowY - 1, 10, 10, 0, 0, 10, 10, 10, 10);
+            }
+            g.drawString(Minecraft.getInstance().font, lines[i], x + (activeMapTool == 2 ? 24 : 8), rowY, UiTheme.TEXT);
+        }
+    }
+
     // ==================== 渲染 ====================
 
     @Override
     protected void renderBeforeMenu(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         // The common Aui host has already drawn the blurred backdrop.
+        if (waitingForDeploySelection) {
+            String mapFolder = devPreview == null ? ClientGameState.getCurrentMapFolder() : TacticalPanelDevPreview.MAP_NAME;
+            CurrentMapBackgroundRenderer.render(graphics, this.width, this.height, mapFolder);
+        }
         computeRegions();
+        updatePreviewTarget(mouseX, mouseY);
         // 已部署下来（不再等待部署选择）时面板转为浮在画面上的薄卡，仍保证白字可读。
         // 各栏底色统一为"黑色半透明"平涂，透出后面的世界色块。
-        int leftBg = UiTheme.GLASS_PANEL;
-        int centerBg = waitingForDeploySelection ? UiTheme.GLASS_PANEL : UiTheme.TRANSPARENT;
-        int chromeBg = chromeBgColor();
+        int leftBg = UiTheme.CONTROL_NORMAL;
+        int centerBg = waitingForDeploySelection ? UiTheme.CONTROL_NORMAL : UiTheme.TRANSPARENT;
+        int chromeBg = UiTheme.CONTROL_NORMAL;
         int footerBg = panelMapFooterBgColor();
-        UnifiedDeployScreenPacket.LoadoutPreview activePreview = getActivePreview();
-        if (activePreview != null) {
-            renderClassPreview(graphics, activePreview, mouseX, mouseY);
-        } else if (shouldRenderTacticalMap()) {
+        if (deploySectionRoot != null) deploySectionRoot.setVisible(getActivePreview() == null);
+        if (shouldRenderTacticalMap()) {
             renderTacticalMap(graphics, partialTick);
         } else {
             // 旧式治理覆盖层（弹劾投票等）整块盖住地图时不再绘制地图。
@@ -3570,19 +3854,25 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         resetGuiRenderState(graphics);
         // Map/model drawing completes before the single foreground glass tint.
         if (UiTheme.visible(leftBg)) {
-            UiPaint.roundRect(graphics, leftX, leftY, leftW, leftH,
-                UiTheme.RADIUS_CARD, leftBg);
+            UiPaint.glassPanel(graphics, leftX, leftY, leftW, leftH, leftBg);
         }
         if (UiTheme.visible(centerBg)) {
-            UiPaint.roundRect(graphics, centerX, centerY, centerW, centerH,
-                UiTheme.RADIUS_CARD, centerBg);
+            UiPaint.glassPanel(graphics, centerX, centerY, centerW, centerH, centerBg);
         }
         if (UiTheme.visible(chromeBg)) {
-            UiPaint.glassPanel(graphics, 0, 0, this.width, TITLE_H, chromeBg);
+            UiPaint.glassPanel(graphics, 3, 2, Math.max(1, this.width - 6), TITLE_H - 2, chromeBg);
         }
-        // Team color has meaning; keep one compact mark beside the heading.
-        UiPaint.roundRect(graphics, 0, 0, 2, TITLE_H, 0, teamAccentColor());
         renderStaticDividers(graphics);
+        HcrTacticalMapBridge.drawFactionFlag(graphics, factionFlag, 7, 3, 22, TITLE_H - 6);
+        drawPanelIcon(graphics, "ticket", this.width / 2 - 6, 7, 6);
+        drawPanelIcon(graphics, "clock", this.width / 2 - 6, 16, 6);
+        String mode = devPreview == null ? ClientGameState.getObjectiveMode() : "AAS";
+        String map = devPreview == null ? ClientGameState.getCurrentMapFolder() : TacticalPanelDevPreview.MAP_NAME;
+        if (map != null) graphics.drawString(Minecraft.getInstance().font, map,
+            Math.max(this.width / 2 + 34, this.width - Minecraft.getInstance().font.width(map) - 8),
+            6, UiTheme.TEXT, false);
+        if (mode != null) graphics.drawString(Minecraft.getInstance().font, mode,
+            this.width - Minecraft.getInstance().font.width(mode) - 8, 16, UiTheme.TEXT_THIRD, false);
     }
 
     /**
@@ -3590,6 +3880,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
      * （不再整块盖住地图）时地图继续显示；仅旧式覆盖层（弹劾投票等）盖住地图时省略。
      */
     private boolean shouldRenderTacticalMap() {
+        if (devPreview != null) return true;
         GovernanceStatePacket.TeamState state = activeGovernance();
         if (state == null || "IDLE".equals(state.state)) {
             return true;
@@ -3605,19 +3896,14 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     private void renderStaticDividers(GuiGraphics graphics) {
         UiPaint.hairline(graphics, 4, TITLE_H, Math.max(1, this.width - 8), staticDividerColor());
 
-        int dividerBottom = Math.max(TITLE_H + 2, this.height - STATUS_BAR_H - 2);
+        int dividerBottom = Math.max(TITLE_H + 2, this.height - 2);
         UiPaint.dividerV(graphics, leftX + leftW, TITLE_H + 2,
             Math.max(1, dividerBottom - (TITLE_H + 2)));
         // 中栏隐藏（已部署战局内）时没有列间分隔线可画。
         if (centerW > 0) {
             UiPaint.dividerV(graphics, centerX + centerW, TITLE_H + 2,
                 Math.max(1, dividerBottom - (TITLE_H + 2)));
-            // 职业选择区（上）与部署点区（下）之间的横向分割线，样式同其它板块分隔线
-            int classBottom = classAreaY + classAreaH;
-            int regionDividerY = classBottom + Math.max(0, (deployAreaY - classBottom) / 2);
-            regionDividerY = Math.max(TITLE_H + 2, Math.min(dividerBottom - 1, regionDividerY));
-            UiPaint.hairline(graphics, centerX + 1, regionDividerY,
-                Math.max(1, centerW - 2), staticDividerColor());
+
         }
 
     }
@@ -3639,14 +3925,27 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
 
         // 在 GUI 元素树绘制完成后解析悬停目标，此时 EspButton.hovered 已被更新。
         updatePreviewTarget(mouseX, mouseY);
+        var preview = getActivePreview();
+        var hoveredStack = net.minecraft.world.item.ItemStack.EMPTY;
+        if (deploySectionRoot != null) {
+            hoveredStack = renderLoadoutDetails(graphics, preview, mouseX, mouseY);
+            if (preview != null) renderClassPreview(graphics, preview, mouseX, mouseY);
+        }
+        renderMapTools(graphics, mouseX, mouseY);
 
         renderClassTooltip(graphics, mouseX, mouseY);
-        renderVariantPopup(graphics, mouseX, mouseY);
         renderSquadDrag(graphics, mouseX, mouseY);
+        if (!hoveredStack.isEmpty() && !hasSquadConfirm() && !hasVehicleInfoPopup()) {
+            graphics.renderTooltip(Minecraft.getInstance().font, hoveredStack, mouseX, mouseY);
+        }
     }
 
     private void renderTacticalMap(GuiGraphics graphics, float partialTick) {
         int viewportH = mapViewportHeight();
+        if (devPreview != null) {
+            devPreview.drawMap(graphics, mapX, mapY, mapW, viewportH, MAP_SETTING_VALUES[4]);
+            return;
+        }
         // 实心底再画地图（每帧），避免限频导致地图空白闪烁。
         renderMapViewportBackground(graphics, viewportH);
         graphics.flush();
@@ -3670,25 +3969,20 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                                     int mouseX, int mouseY) {
         previewRenderer.update(preview);
         if (!previewRenderer.isReady()) {
-            // 本地玩家不可用时回退到战术地图，避免右侧区域空白。
-            renderTacticalMap(graphics, 0.0f);
+            if (devPreview != null) devPreview.drawEquipment(graphics, preview, deployAreaX, deployAreaY, deployAreaW, deployAreaH);
             return;
         }
-        // 人物预览与战术地图共用同一视口背景、裁剪范围和边框。
-        int viewportH = mapViewportHeight();
-        renderMapViewportBackground(graphics, viewportH);
-        int centerX = mapX + mapW / 2;
-        // 实体渲染锚点略低于区域中心，给头部留出空间并平衡面板下方留白。
-        int centerY = mapY + (viewportH * 11) / 16;
-        // 动态缩放：与较短边成比例，但限制在合理范围内。
-        int scale = Math.max(40, Math.min(mapW, viewportH) / 3);
+        int viewportH = Math.max(1, deployAreaH);
+        int centerX = deployAreaX + deployAreaW / 2;
+        int centerY = deployAreaY + viewportH * 4 / 5;
+        int scale = Math.max(8, Math.min(deployAreaW, viewportH) / 3);
         // 注意符号必须与原版 InventoryScreen 保持一致：
         //   原版调用为 (leftPos + 51) - xMouse 与 (topPos + 75 - 10) - yMouse，
         //   即 center - mouse（减法）。若写成 mouse - center，人物朝向会左右反转。
         float mouseDeltaX = (float) (centerX - mouseX);
         float mouseDeltaY = (float) (centerY - mouseY);
 
-        graphics.enableScissor(mapX, mapY, mapX + mapW, mapY + viewportH);
+        graphics.enableScissor(deployAreaX, deployAreaY, deployAreaX + deployAreaW, deployAreaY + viewportH);
         try {
             previewRenderer.render(graphics, centerX, centerY, scale, mouseDeltaX, mouseDeltaY);
         } finally {
@@ -3698,7 +3992,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     }
 
     private int mapViewportHeight() {
-        return Math.max(1, mapH - MAP_FOOTER_H);
+        return Math.max(1, mapH);
     }
 
     private void renderMapViewportBackground(GuiGraphics graphics, int viewportH) {
@@ -3720,72 +4014,33 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
      * </ol>
      */
     private void updatePreviewTarget(int mouseX, int mouseY) {
-        int newClassIndex = -1;
-        String newVariantId = null;
-
-        if (hasVariantPopup()) {
-            UnifiedDeployScreenPacket.ClassInfo cls = classes.get(variantPopupClassIndex);
-            int row = computeVariantPopupHoveredRow(mouseX, mouseY);
-            if (row >= 0) {
-                int variantIndex = variantPopupScroll + row;
-                if (variantIndex < cls.variants.size()) {
-                    newClassIndex = variantPopupClassIndex;
-                    newVariantId = cls.variants.get(variantIndex).variantId;
-                }
-            }
-            if (newClassIndex < 0) {
-                // 鼠标在弹窗标题/空白/关闭按钮上：保留父职业默认变体预览。
-                newClassIndex = variantPopupClassIndex;
-                newVariantId = resolveDefaultVariantId(cls);
-            }
-        } else {
-            for (EspButton btn : classButtons) {
-                if (btn.hovered) {
-                    Integer idx = classButtonToClassIndex.get(btn);
-                    if (idx != null && idx >= 0 && idx < classes.size()) {
-                        newClassIndex = idx;
-                        newVariantId = resolveDefaultVariantId(classes.get(idx));
-                    }
-                    break;
-                }
-            }
+        activePreviewClassIndex = -1;
+        activePreviewVariantId = null;
+        var role = detailsClass();
+        int variantIndex = variantAt(role, mouseX, mouseY);
+        if (variantIndex >= 0) {
+            activePreviewClassIndex = classes.indexOf(role);
+            activePreviewVariantId = role.variants.get(variantIndex).variantId;
+            return;
         }
-
-        if (newClassIndex >= 0) {
-            activePreviewClassIndex = newClassIndex;
-            activePreviewVariantId = newVariantId;
-            previewGraceDeadlineMs = 0L;
-        } else if (activePreviewClassIndex >= 0 && previewGraceDeadlineMs == 0L) {
-            // 鼠标刚离开所有预览目标，开始宽限计时。
-            previewGraceDeadlineMs = System.currentTimeMillis() + PREVIEW_GRACE_MS;
+        int index = hoveredClassIndex(mouseX, mouseY);
+        if (index >= 0) {
+            activePreviewClassIndex = index;
+            activePreviewVariantId = preferredVariantId(classes.get(index));
         }
-        // 若宽限已开始且未到期，保留当前预览；若已到期，则在 getActivePreview 中清除。
     }
 
-    /**
-     * 计算变体弹窗中当前悬停的变体行索引（0-based，相对可见区域）。
-     * 返回 -1 表示鼠标不在任何变体行上（在标题、空白、关闭按钮或弹窗外）。
-     */
-    private int computeVariantPopupHoveredRow(int mouseX, int mouseY) {
-        if (!inside(mouseX, mouseY, variantPopupX, variantPopupY,
-            VARIANT_POPUP_W, variantPopupH)) {
-            return -1;
+    private int hoveredClassIndex(int mouseX, int mouseY) {
+        if (classScrollList == null || !inside(mouseX, mouseY, classScrollList.getX(), classScrollList.getY(),
+                classScrollList.getWidth(), classScrollList.getHeight())) return -1;
+        for (EspButton button : classButtons) {
+            if (!inside(mouseX, mouseY, classScrollList.getX() + button.getX(),
+                    classScrollList.getY() + button.getY() - (int) classScrollList.getOffset(),
+                    button.getWidth(), button.getHeight())) continue;
+            Integer index = classButtonToClassIndex.get(button);
+            if (index != null && index >= 0 && index < classes.size()) return index;
         }
-        int closeX = variantPopupX + VARIANT_POPUP_W - 16;
-        int closeY = variantPopupY + 2;
-        if (inside(mouseX, mouseY, closeX, closeY, 13, 13)) {
-            return -1; // 关闭按钮
-        }
-        if (mouseY < variantPopupY + VARIANT_HEADER_H) {
-            return -1; // 标题区
-        }
-        int row = (mouseY - (variantPopupY + VARIANT_HEADER_H)) / VARIANT_ROW_H;
-        int visible = Math.min(VARIANT_MAX_VISIBLE,
-            classes.get(variantPopupClassIndex).variants.size());
-        if (row < 0 || row >= visible) {
-            return -1;
-        }
-        return row;
+        return -1;
     }
 
     /**
@@ -3815,14 +4070,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         if (activePreviewClassIndex < 0 || activePreviewClassIndex >= classes.size()) {
             return null;
         }
-        if (previewGraceDeadlineMs != 0L
-            && System.currentTimeMillis() >= previewGraceDeadlineMs) {
-            // 宽限到期：清除预览状态。
-            activePreviewClassIndex = -1;
-            activePreviewVariantId = null;
-            previewGraceDeadlineMs = 0L;
-            return null;
-        }
         UnifiedDeployScreenPacket.ClassInfo cls = classes.get(activePreviewClassIndex);
         if (cls.variants.isEmpty()) {
             return UnifiedDeployScreenPacket.LoadoutPreview.empty();
@@ -3844,7 +4091,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
     }
 
     private void renderClassTooltip(GuiGraphics graphics, int mx, int my) {
-        if (variantPopupClassIndex >= 0) return;
         for (EspButton btn : classButtons) {
             if (!btn.hovered) continue;
             Integer clsIdx = classButtonToClassIndex.get(btn);
@@ -3907,8 +4153,8 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             int py = my - ph / 2;
             if (px + pw > this.width) px = mx - pw - 8;
             if (py < 3) py = 3;
-            if (py + ph > this.height - STATUS_BAR_H) {
-                py = this.height - STATUS_BAR_H - ph - 2;
+            if (py + ph > this.height) {
+                py = this.height - ph - 2;
             }
 
             UiPaint.card(graphics, px, py, pw, ph);
@@ -3925,79 +4171,19 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         }
     }
 
-    private void renderVariantPopup(GuiGraphics graphics, int mouseX, int mouseY) {
-        if (!hasVariantPopup()) return;
-        UnifiedDeployScreenPacket.ClassInfo cls = classes.get(variantPopupClassIndex);
-        List<UnifiedDeployScreenPacket.VariantInfo> variants = cls.variants;
-        int visible = Math.min(VARIANT_MAX_VISIBLE, variants.size());
-
-        UiPaint.card(graphics, variantPopupX, variantPopupY,
-            VARIANT_POPUP_W, variantPopupH);
-        UiPaint.text(graphics, cls.name + " / 装备变体",
-            variantPopupX + 6, variantPopupY + 5, UiTheme.TEXT);
-        UiPaint.hairline(graphics, variantPopupX + 4, variantPopupY + VARIANT_HEADER_H - 2,
-            VARIANT_POPUP_W - 8, UiTheme.HAIRLINE_STRONG);
-
-        int closeX = variantPopupX + VARIANT_POPUP_W - 16;
-        int closeY = variantPopupY + 2;
-        boolean closeHovered = inside(mouseX, mouseY, closeX, closeY, 13, 13);
-        UiPaint.roundRect(graphics, closeX, closeY, 13, 13, UiTheme.RADIUS_INNER,
-            closeHovered ? UiTheme.CONTROL_HOVER : UiTheme.CONTROL_NORMAL);
-        UiPaint.textCentered(graphics, "X", closeX, closeY + 2, 13,
-            UiTheme.TEXT, 1f, false);
-
-        for (int row = 0; row < visible; row++) {
-            int variantIndex = variantPopupScroll + row;
-            if (variantIndex >= variants.size()) break;
-            UnifiedDeployScreenPacket.VariantInfo variant = variants.get(variantIndex);
-            int rowX = variantPopupX + 3;
-            int rowY = variantPopupY + VARIANT_HEADER_H + row * VARIANT_ROW_H;
-            int rowW = VARIANT_POPUP_W - 6;
-            int count = variantCounts
-                .getOrDefault(cls.classId, Collections.emptyMap())
-                .getOrDefault(variant.variantId, variant.currentCount);
-            // 父职业名额已满时，所有变体均不可新选；strict 时再叠加变体自身上限。
-            boolean parentFull = isClassButtonDisabled(cls);
-            boolean full = parentFull || (cls.strictCount && count >= variant.maxPlayers);
-            boolean hovered = inside(mouseX, mouseY, rowX, rowY, rowW, VARIANT_ROW_H - 1);
-            int fill = full ? UiTheme.alpha(UiTheme.ATTACK, 0.18f)
-                : hovered ? UiTheme.CONTROL_HOVER : UiTheme.CONTROL_NORMAL;
-            // 需求 6：变体行同属按钮且原本就有底色 → 只去掉边框（悬停仍有底色高亮）
-            UiPaint.roundRect(graphics, rowX, rowY, rowW, VARIANT_ROW_H - 1, UiTheme.RADIUS_INNER, fill);
-
-            String countText;
-            if (cls.strictCount) {
-                countText = "[" + count + "/" + variant.maxPlayers + "]";
-            } else {
-                // 非严格模式：仅显示当前选择人数，不显示变体上限
-                countText = count + "人";
-            }
-            UiPaint.text(graphics, variant.name, rowX + 5, rowY + 4,
-                full ? UiTheme.TEXT_DISABLED : UiTheme.TEXT);
-            int countW = this.font.width(EspetroAuiWidgets.stripFormatting(countText));
-            UiPaint.text(graphics, countText, rowX + rowW - countW - 5, rowY + 4,
-                full ? UiTheme.NEGATIVE : UiTheme.POSITIVE);
-            if (variant.description != null && !variant.description.isBlank()) {
-                UiPaint.text(graphics, EspetroAuiWidgets.trimToWidth(variant.description, rowW - 10),
-                    rowX + 5, rowY + 16, UiTheme.TEXT_SECOND);
-            }
-        }
-
-        if (variants.size() > VARIANT_MAX_VISIBLE) {
-            UiPaint.text(graphics, "滚轮浏览",
-                variantPopupX + VARIANT_POPUP_W - 49, variantPopupY + variantPopupH - 10,
-                UiTheme.TEXT_THIRD);
-        }
-    }
-
     // ==================== 输入事件 ====================
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
-        if (tutorialPreviewMode) {
-            return super.mouseClicked(mx, my, button);
+        if (devPreview != null && button == 0) {
+            if (clickMapTools((int) mx, (int) my) || clickVariantDetails((int) mx, (int) my)) return true;
+            int classIndex = hoveredClassIndex((int) mx, (int) my);
+            if (classIndex >= 0) selectClass(classIndex);
+            return true;
         }
+        if (tutorialPreviewMode) return super.mouseClicked(mx, my, button);
         if (squadDrag != null) return true;
+        if (button == 0 && !hasSquadConfirm() && (clickMapTools((int) mx, (int) my) || clickVariantDetails((int) mx, (int) my))) return true;
         lastMouseX = (int) mx;
         lastMouseY = (int) my;
         // 点击内联名称输入框以外的地方：取消它的输入焦点
@@ -4009,32 +4195,20 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             squadInlineNameTyping = false;
         }
         // 班组确认框打开时：交由弹层容器（含全屏遮罩）处理，避免穿透到下层按钮。
-        if (hasSquadConfirm()) {
-            return super.mouseClicked(mx, my, button);
-        }
-        if (hasVariantPopup()) {
-            if (button == 0 && handleVariantPopupClick((int) mx, (int) my)) {
-                return true;
-            }
-            // 点击菜单外也关闭，并消费本次点击，避免穿透到底层职业按钮。
-            closeVariantPopup();
-            return true;
-        }
         return super.mouseClicked(mx, my, button);
     }
 
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
-        // 弹层打开时吞掉滚轮，避免滚动下层列表
-        if (hasSquadConfirm()) {
+        var role = detailsClass();
+        if (inventoryExpanded && inside((int) mx, (int) my, classAreaX, inventoryTitleY(role) + 10,
+            classAreaW, inventorySlotSize() * inventoryVisibleRows())) {
+            int max = maxInventoryScroll(previewItems(selectedLoadout(role)).size());
+            inventoryScroll = Math.max(0, Math.min(max, inventoryScroll - (int) Math.signum(delta) * INVENTORY_COLUMNS));
             return true;
         }
-        if (hasVariantPopup() && inside((int) mx, (int) my,
-            variantPopupX, variantPopupY, VARIANT_POPUP_W, variantPopupH)) {
-            int maxScroll = Math.max(0,
-                classes.get(variantPopupClassIndex).variants.size() - VARIANT_MAX_VISIBLE);
-            variantPopupScroll = Math.max(0, Math.min(maxScroll,
-                variantPopupScroll + (delta < 0 ? 1 : -1)));
+        // 弹层打开时吞掉滚轮，避免滚动下层列表
+        if (hasSquadConfirm()) {
             return true;
         }
         return super.mouseScrolled(mx, my, delta);
@@ -4042,12 +4216,20 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
 
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button == 0 && draggingMapSlider && activeMapSlider >= 4) {
+            updateMapSlider(mx);
+            return true;
+        }
         if (button == 0 && squadDrag != null) return true;
         return super.mouseDragged(mx, my, button, dx, dy);
     }
 
     @Override
     public boolean mouseReleased(double mx, double my, int button) {
+        if (button == 0 && draggingMapSlider) {
+            draggingMapSlider = false;
+            return true;
+        }
         if (button == 0 && squadDrag != null) {
             var drop = squadDrag.moved(mx, my) ? squadDropAt(mx, my) : null;
             squadDrag = null;
@@ -4059,6 +4241,10 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (devPreview != null && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            onClose();
+            return true;
+        }
         if (keyCode == GLFW.GLFW_KEY_ESCAPE && squadDrag != null) {
             squadDrag = null;
             return true;
@@ -4086,10 +4272,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         }
         if (keyCode == GLFW.GLFW_KEY_ESCAPE && hasFireteamContextMenu()) {
             closeFireteamContextMenu();
-            return true;
-        }
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE && hasVariantPopup()) {
-            closeVariantPopup();
             return true;
         }
         if (keyCode == GLFW.GLFW_KEY_C) {
@@ -4246,6 +4428,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             return true;
         }
         int squadCur = Math.max(0, cls.squadCurrentCount);
+        if (isSelectedClass(cls)) return false;
         if (cls.unlockPerN > 0) {
             int available = mySquadSize() / cls.unlockPerN;
             if (available <= 0 || squadCur >= available) {
@@ -4303,6 +4486,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
      * 等待选点时放行；落地后只认服务端同步的本方原部署点黄框。
      */
     private boolean isClassSelectionLocationAllowed() {
+        if (devPreview != null) return true;
         if (waitingForDeploySelection) {
             return true;
         }
@@ -4354,7 +4538,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             final int classIndex = clsIdx;
             btn.setDisabledAction(() -> selectClass(classIndex));
             // 选中状态与"能不能点"解耦：被选中的职业永远黄底、永远不灰显。
-            btn.setSelected(isSelected, classBgSelectedColor());
+            btn.setSelected(true, classButtonTint(cls));
             if (disabled) {
                 if (isSelected) {
                     btn.setDisabledStyle(
@@ -4364,7 +4548,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                 } else {
                     // 需求 3-4：禁用态同样不铺底色（只靠图标压暗 + 文字变色）
                     btn.setDisabledStyle(
-                        UiTheme.TRANSPARENT,
+                        UiTheme.ATTACK_SOFT,
                         coolingDown ? UiTheme.TEXT_DISABLED : classBorderUnavailableColor(),
                         coolingDown ? UiTheme.TEXT_THIRD : UiTheme.ATTACK);
                 }
@@ -4398,9 +4582,6 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         if (classTitleText != null) {
             classTitleText.setText(buildClassTitle());
         }
-        if (remaining > 0) {
-            closeVariantPopup();
-        }
         refreshClassButtons();
     }
 
@@ -4410,16 +4591,13 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
             return;
         }
         lastClassSelectionLocationAllowed = allowed;
-        if (!allowed) {
-            closeVariantPopup();
-        }
         refreshClassButtons();
     }
 
     private void selectClass(int index) {
         if (index >= 0 && index < classes.size()) {
             var cls = classes.get(index);
-            if (isClassButtonDisabled(cls)) {
+            if (!isSelectedClass(cls) && isClassButtonDisabled(cls)) {
                 String reason = resolveClassDenialMessage(cls);
                 if (reason.isEmpty()) {
                     reason = "当前无法选择该职业。";
@@ -4427,72 +4605,13 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
                 EspetroTipNotifier.showDenial("无法选择职业", reason);
                 return;
             }
-            if (cls.variants.size() == 1) {
-                ClassSelectionGui.selectClass(factionId, cls.classId, cls.variants.get(0).variantId);
-            } else if (cls.variants.size() > 1) {
-                openVariantPopup(index, lastMouseX, lastMouseY);
-            }
+            pendingClassId = cls.classId;
+            refreshClassButtons();
+            inventoryScroll = 0;
+            inventoryExpanded = false;
+            computeRegions();
+            rebuildDeploySection();
         }
-    }
-
-    private void openVariantPopup(int classIndex, int mouseX, int mouseY) {
-        variantPopupClassIndex = classIndex;
-        variantPopupScroll = 0;
-        int count = classes.get(classIndex).variants.size();
-        int visible = Math.min(VARIANT_MAX_VISIBLE, count);
-        int footer = count > VARIANT_MAX_VISIBLE ? 10 : 3;
-        variantPopupH = VARIANT_HEADER_H + visible * VARIANT_ROW_H + footer;
-        variantPopupX = mouseX + 9;
-        if (variantPopupX + VARIANT_POPUP_W > this.width - 3) {
-            variantPopupX = mouseX - VARIANT_POPUP_W - 9;
-        }
-        variantPopupX = Math.max(3, Math.min(this.width - VARIANT_POPUP_W - 3, variantPopupX));
-        variantPopupY = Math.max(3,
-            Math.min(this.height - STATUS_BAR_H - variantPopupH - 2, mouseY + 7));
-    }
-
-    private boolean handleVariantPopupClick(int mouseX, int mouseY) {
-        if (getClassSwitchCooldownRemaining() > 0) {
-            closeVariantPopup();
-            return true;
-        }
-        int closeX = variantPopupX + VARIANT_POPUP_W - 16;
-        int closeY = variantPopupY + 2;
-        if (inside(mouseX, mouseY, closeX, closeY, 13, 13)) {
-            closeVariantPopup();
-            return true;
-        }
-        if (!inside(mouseX, mouseY, variantPopupX, variantPopupY,
-            VARIANT_POPUP_W, variantPopupH)) {
-            closeVariantPopup();
-            return true;
-        }
-
-        UnifiedDeployScreenPacket.ClassInfo cls = classes.get(variantPopupClassIndex);
-        int row = (mouseY - (variantPopupY + VARIANT_HEADER_H)) / VARIANT_ROW_H;
-        if (mouseY >= variantPopupY + VARIANT_HEADER_H && row >= 0 && row < VARIANT_MAX_VISIBLE) {
-            int variantIndex = variantPopupScroll + row;
-            if (variantIndex < cls.variants.size()) {
-                UnifiedDeployScreenPacket.VariantInfo variant = cls.variants.get(variantIndex);
-                int count = variantCounts.getOrDefault(cls.classId, Collections.emptyMap())
-                    .getOrDefault(variant.variantId, variant.currentCount);
-                // 非严格模式下不检查变体独立人数上限
-                if (!cls.strictCount || count < variant.maxPlayers) {
-                    ClassSelectionGui.selectClass(factionId, cls.classId, variant.variantId);
-                    closeVariantPopup();
-                }
-            }
-        }
-        return true;
-    }
-
-    private boolean hasVariantPopup() {
-        return variantPopupClassIndex >= 0 && variantPopupClassIndex < classes.size();
-    }
-
-    private void closeVariantPopup() {
-        variantPopupClassIndex = -1;
-        variantPopupScroll = 0;
     }
 
     private boolean hasFireteamContextMenu() {
@@ -4652,6 +4771,10 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
 
     @Override
     public void onClose() {
+        if (devPreview != null) {
+            Minecraft.getInstance().setScreen(devPreview.parent());
+            return;
+        }
         // 不再硬锁：未选完部署点时也允许 Esc 关闭面板，
         // 避免"除了放炮什么也干不了、还退不出去"的死锁体验。
         super.onClose();

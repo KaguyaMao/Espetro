@@ -76,6 +76,16 @@ public final class ResupplySessionManager {
     private ResupplySessionManager() {
     }
 
+    /** Read-only summary using the same availability and price rules as an active session. */
+    public record ItemPreview(String configuredId, ItemStack stack, int count, int max, int ammoCost,
+                              String unavailableReason) {}
+
+    public static List<ItemPreview> previewItems(FactionDataLoader.ResupplyData data) {
+        return resolveEntries(data).stream().map(spec ->
+            new ItemPreview(spec.configuredId, spec.template, spec.count, spec.max, spec.ammoCost,
+                spec.unavailableReason)).toList();
+    }
+
     public static void open(ServerPlayer player, ResupplySourceRef source) {
         if (player == null || source == null) return;
         ResolvedSource resolved = resolveSource(player, source, null);
@@ -95,10 +105,7 @@ public final class ResupplySessionManager {
             return;
         }
 
-        List<EntrySpec> specs = new ArrayList<>(Math.min(MAX_ITEMS, data.items.length));
-        for (int i = 0; i < data.items.length && i < MAX_ITEMS; i++) {
-            specs.add(resolveEntry(i, data.items[i], data));
-        }
+        List<EntrySpec> specs = resolveEntries(data);
         UUID token = UUID.randomUUID();
         long catalogue = NEXT_CATALOGUE_REVISION.getAndIncrement();
         long now = player.getServer() == null ? 0L : player.getServer().getTickCount();
@@ -244,6 +251,16 @@ public final class ResupplySessionManager {
         NetworkManager.NET.send(PacketDistributor.PLAYER.with(() -> player),
             new ResupplyCatalogPacket(session.token, session.catalogRevision,
                 session.stateRevision, session.source, source.balance(), entries));
+    }
+
+    private static List<EntrySpec> resolveEntries(FactionDataLoader.ResupplyData data) {
+        if (data == null || data.items == null) return List.of();
+        int size = Math.min(MAX_ITEMS, data.items.length);
+        List<EntrySpec> specs = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            specs.add(resolveEntry(i, data.items[i], data));
+        }
+        return specs;
     }
 
     private static EntrySpec resolveEntry(int index, FactionDataLoader.ResupplyItem configured,

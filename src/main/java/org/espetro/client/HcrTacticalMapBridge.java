@@ -33,6 +33,51 @@ public final class HcrTacticalMapBridge {
     private HcrTacticalMapBridge() {
     }
 
+    private static Method rosterStatusMethod;
+
+    public static int rosterStatus(java.util.UUID playerId) {
+        try {
+            if (rosterStatusMethod == null) {
+                rosterStatusMethod = hudClass().getMethod("rosterStatus", java.util.UUID.class);
+            }
+            return (int) rosterStatusMethod.invoke(getHudInstance(), playerId);
+        } catch (ReflectiveOperationException ignored) {
+            return 0;
+        }
+    }
+
+    private static Method factionFlagMethod;
+
+    public static void drawFactionFlag(GuiGraphics graphics, String path, int x, int y, int width, int height) {
+        try {
+            if (factionFlagMethod == null) {
+                factionFlagMethod = Class.forName("com.example.espoints.hud.CapturePointPresentation")
+                    .getMethod("drawFactionFlag", GuiGraphics.class, String.class, int.class, int.class, int.class, int.class);
+            }
+            factionFlagMethod.invoke(null, graphics, path, x, y, width, height);
+        } catch (ReflectiveOperationException ignored) {
+            // The banner is optional when using the internal map fallback.
+        }
+    }
+
+    public static String gridAddress(double x, double z) {
+        try {
+            return (String) hudClass().getMethod("deploymentGridAddress", double.class, double.class)
+                .invoke(null, x, z);
+        } catch (ReflectiveOperationException ignored) {
+            return "";
+        }
+    }
+
+    public static void setDisplayOption(int index, double value) {
+        try {
+            hudClass().getMethod("setEmbeddedDisplayOption", int.class, double.class)
+                .invoke(null, index, value);
+        } catch (ReflectiveOperationException ignored) {
+            // Older EsPoints builds can still render the map.
+        }
+    }
+
     public static void renderEmbeddedMap(GuiGraphics graphics, int x, int y, int width, int height, float partialTick) {
         if (!isAvailable()) {
             renderFallback(graphics, x, y, width, height);

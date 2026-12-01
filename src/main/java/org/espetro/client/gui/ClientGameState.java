@@ -127,10 +127,9 @@ public class ClientGameState {
                 org.espetro.network.NetworkManager.requestClassSelection(factionId);
             }
         } else if (currentPhase.isLobbyLike()) {
-            org.espetro.network.NetworkManager.requestPartyList();
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc.player != null && !(mc.screen instanceof PartyScreen)) {
-                mc.setScreen(new PartyScreen());
+            if (mc.player != null && !(mc.screen instanceof LobbyScreen) && !(mc.screen instanceof PartyScreen)) {
+                mc.setScreen(new LobbyScreen());
             }
         }
     }

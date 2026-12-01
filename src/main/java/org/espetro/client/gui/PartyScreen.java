@@ -3,11 +3,24 @@ package org.espetro.client.gui;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.network.chat.Component;
+import org.espetro.client.aui.GuiElement;
+import org.espetro.network.LobbyQueryPacket;
 import org.espetro.network.NetworkManager;
 import org.espetro.network.PartyListPacket;
-import org.espetro.client.aui.GuiElement;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -16,206 +29,426 @@ import java.util.UUID;
  */
 public final class PartyScreen extends EspetroMenuScreen {
 
+    private static final int CONTENT_X = 11;
+    private static final int CONTENT_TOP = LobbyUi.BODY + 5;
+    private static final int SEARCH_Y = CONTENT_TOP + 19;
+    private static final int SEARCH_H = 15;
+    private static final int ROW_H = 17;
+    private static final int ROW_STEP = ROW_H + 2;
+    private static final int LIST_GUTTER = 6;
+    private static final int ACTION_W = 49;
+
     private static PartyListPacket latest;
-    private EspetroAuiWidgets.PhaseHeader phaseHeader;
-    /** 每 tick 刷新 timer，便于重拉数据。 */
+    private static ClientPacketListener latestConnection;
+    private static final PartyListPacket EMPTY = new PartyListPacket(List.of(), 7, null, false);
+
+    private final boolean preview;
+    private final net.minecraft.client.gui.screens.Screen parent;
+    private final ClientPacketListener connection;
     private int refreshTimer;
+    private LobbyQueryPacket.PartyPresence presence;
+    private EditBox playerSearch;
+    private ScrollableList memberList, publicList, onlineList;
+    private UUID displayedPartyId;
+    private boolean settingsOpen;
+    private boolean receivedList;
 
     public PartyScreen() {
+        this(null, false);
+    }
+
+    public PartyScreen(net.minecraft.client.gui.screens.Screen parent) {
+        this(parent, false);
+    }
+
+    PartyScreen(net.minecraft.client.gui.screens.Screen parent, boolean preview) {
         super(Component.literal("组队匹配"));
+        this.parent = parent;
+        this.preview = preview;
+        this.connection = Minecraft.getInstance().getConnection();
+        receivedList = preview || latest != null && latestConnection == connection;
+        if (preview) presence = LobbyDevData.partyPresence();
     }
 
     public static void update(PartyListPacket packet) {
-        latest = packet;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.screen instanceof PartyScreen screen) {
+        latest = packet;
+        latestConnection = mc.getConnection();
+        if (mc.screen instanceof PartyScreen screen && screen.connection == latestConnection && !screen.preview) {
+            screen.receivedList = true;
             screen.rebuildMenuRoot();
         }
     }
 
+    public static void acceptPresence(LobbyQueryPacket.PartyPresence result) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen instanceof PartyScreen screen && screen.connection == mc.getConnection() && !screen.preview) {
+            screen.presence = result;
+            screen.rebuildMenuRoot();
+        }
+    }
+
+    private boolean canAct() {
+        return !preview && !tutorialPreviewMode && connection != null && minecraft.getConnection() == connection;
+    }
+
+    private void requestPresence(String action, String id) {
+        if (canAct()) NetworkManager.NET.sendToServer(new LobbyQueryPacket(action, id, 0));
+    }
+
+    private int split() {
+        return Math.max(112, width * 35 / 100);
+    }
+
     @Override
-    protected void renderBeforeMenu(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        // Shared Aui host supplies the blurred world/menu backdrop.
-        super.renderBeforeMenu(graphics, mouseX, mouseY, partialTick);
+    protected void init() {
+        boolean restoreFocus = playerSearch != null && playerSearch.isFocused();
+        super.init();
+        int searchX = split() + 14;
+        int searchWidth = Math.max(16, width - searchX - 29);
+        if (playerSearch == null) {
+            playerSearch = new EditBox(font, searchX, SEARCH_Y, searchWidth, SEARCH_H,
+                Component.literal("搜索在线玩家"));
+            playerSearch.setBordered(false);
+            playerSearch.setCanLoseFocus(true);
+            playerSearch.setMaxLength(64);
+            playerSearch.setHint(Component.literal("搜索在线玩家"));
+            playerSearch.setResponder(value -> {
+                if (onlineList != null) onlineList.setOffset(0);
+                rebuildMenuRoot();
+            });
+        } else {
+            playerSearch.setX(searchX);
+            playerSearch.setY(SEARCH_Y);
+            playerSearch.setWidth(searchWidth);
+        }
+        addRenderableWidget(playerSearch);
+        if (restoreFocus) {
+            setFocused(playerSearch);
+            playerSearch.setFocused(true);
+        }
+    }
+
+    @Override
+    protected void renderBeforeMenu(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        if (preview && minecraft.level == null) CurrentMapBackgroundRenderer.render(g, width, height, "越南");
+        LobbyUi.shell(g, width, "组队匹配", parent != null);
+        LobbyUi.panel(g, LobbyUi.EDGE, LobbyUi.BODY, split(), height - LobbyUi.EDGE);
+        LobbyUi.panel(g, split() + 4, LobbyUi.BODY, width - LobbyUi.EDGE, height - LobbyUi.EDGE);
+    }
+
+    @Override
+    protected void renderAfterMenu(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        if (playerSearch == null) return;
+        graphics.fill(split() + 10, SEARCH_Y, width - 11, SEARCH_Y + SEARCH_H,
+            playerSearch.isFocused() ? UiTheme.CONTROL_HOVER : UiTheme.GLASS_PANEL_SOFT);
+        playerSearch.setTextColor(UiTheme.TEXT);
+        playerSearch.setTextColorUneditable(UiTheme.TEXT_DISABLED);
+        playerSearch.render(graphics, mouseX, mouseY, partialTick);
+        if (!playerSearch.getValue().isEmpty()) {
+            graphics.drawCenteredString(font, "×", width - 19, SEARCH_Y + 4, UiTheme.TEXT_SECOND);
+        }
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0 && playerSearch != null && !playerSearch.getValue().isEmpty()
+            && mouseX >= width - 27 && mouseX < width - 11 && mouseY >= SEARCH_Y && mouseY < SEARCH_Y + SEARCH_H) {
+            playerSearch.setValue("");
+            setFocused(playerSearch);
+            playerSearch.setFocused(true);
+            return true;
+        }
+        if (playerSearch != null && playerSearch.isFocused() && !playerSearch.isMouseOver(mouseX, mouseY)) {
+            setFocused(null);
+            playerSearch.setFocused(false);
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseScrolled(double x, double y, double amount) {
+        if (tutorialPreviewMode) return super.mouseScrolled(x, y, amount);
+        // The wheel uses this event's coordinates, including movement since the last frame.
+        for (var list : new ScrollableList[] {memberList, publicList, onlineList}) {
+            if (list == null) continue;
+            list.updateFocusState(0, 0, (int) x, (int) y);
+            if (list.hasFocus()) {
+                list.onMouseScroll(x, y, amount);
+                return true;
+            }
+        }
+        return super.mouseScrolled(x, y, amount);
     }
 
     @Override
     protected void buildMenuRoot(GuiElement root) {
-        if (latest == null) latest = new PartyListPacket(
-            java.util.List.of(), 7, null, false);
+        var data = preview ? LobbyDevData.parties() : latestConnection == connection && latest != null ? latest : EMPTY;
+        int x = CONTENT_X, y = CONTENT_TOP, w = split() - CONTENT_X - LobbyUi.PAD;
+        if (parent != null) LobbyUi.back(root, this::onClose);
+        LobbyUi.section(root, x, y, w, "我的队伍");
+        var mine = data.parties.stream().filter(p -> p.partyId.equals(data.myPartyId)).findFirst().orElse(null);
+        if (!java.util.Objects.equals(displayedPartyId, data.myPartyId)) {
+            displayedPartyId = data.myPartyId;
+            memberList = null;
+            settingsOpen = false;
+        }
+        Map<String, PlayerInfo> online = onlineProfiles();
+        int publicTop = addMyParty(root, data, mine, online, x, y + 19, w);
+        addPublicParties(root, data, x, publicTop, w);
+        addOnlinePlayers(root, data, mine, online, split() + 10, width - split() - 21);
+    }
 
-        int panelW = Math.min(400, this.width - 20);
-        int headerH = EspetroAuiWidgets.PHASE_HEADER_HEIGHT + 4;
-
-        phaseHeader = EspetroAuiWidgets.addMutablePhaseHeader(root, this.width,
-            "组队匹配",
-            latest.myPartyId == null ? "你尚未加入任何队伍" : "你已加入队伍",
-            "上限 " + latest.maxPartySize + " 人  |  按 J 键呼出",
-            UiTheme.SQUAD);
-
-        int y = headerH + 4;
-        int panelX = (this.width - panelW) / 2;
-
-        // 创建 / 退出 按钮行
-        if (latest.myPartyId == null) {
-            int bw = EspetroAuiWidgets.textButtonWidth("+ 创建新队伍");
-            root.addChild(EspetroAuiWidgets.button(panelX + panelW / 2 - bw / 2, y, bw, 14,
-                "+ 创建新队伍", () -> {
-                    if (!tutorialPreviewMode) {
-                        Minecraft.getInstance().setScreen(new CreatePartyScreen(this));
-                    }
-                })
-                .setTextColor(UiTheme.POSITIVE));
-        } else {
-            int bw1 = EspetroAuiWidgets.textButtonWidth("退出队伍");
-            root.addChild(EspetroAuiWidgets.button(
-                panelX + panelW / 2 - bw1 / 2, y, bw1, 14,
-                "退出队伍", () -> {
-                    if (!tutorialPreviewMode) NetworkManager.sendPartyLeave();
-                })
-                .setTextColor(UiTheme.NEGATIVE));
+    private int addMyParty(GuiElement root, PartyListPacket data, PartyListPacket.PartyInfo mine,
+                           Map<String, PlayerInfo> online, int x, int y, int w) {
+        if (!receivedList) {
+            root.addChild(EspetroAuiWidgets.text(x, y + 4, "正在读取队伍…", UiTheme.TEXT_SECOND));
+            return y + 24;
+        }
+        if (mine == null) {
+            root.addChild(LobbyUi.row(x, y, w, 27, "尚未加入队伍", "可创建或加入队伍", "", false, null));
+            root.addChild(EspetroAuiWidgets.primaryButton(x, y + 31, Math.min(w, 69), ROW_H, "创建队伍",
+                () -> { if (canAct()) minecraft.setScreen(new CreatePartyScreen(this)); }));
+            return y + 57;
         }
 
-        y += 20;
-        // 分隔线
-        root.addChild(EspetroAuiWidgets.divider(panelX + 8, y, panelW - 16));
-        y += 4;
-        y += 8;
+        String occupancy = mine.memberCount + " / " + data.maxPartySize + " 人";
+        String restriction = mine.locked ? " · 已锁定" : mine.hasPassword ? " · 需要密码" : "";
+        root.addChild(LobbyUi.row(x, y, w, 27, mine.ownerName + " 的队伍", occupancy + restriction, "", false, null));
+        y += 31;
+        int contentLeft = height - LobbyUi.EDGE - y;
+        int controlsHeight = settingsOpen && data.isOwner ? ROW_STEP * 2 : ROW_STEP;
+        int scrollHeight = Math.min(mine.memberNames.size() * ROW_STEP - 2,
+            Math.min(contentLeft / 2, contentLeft - controlsHeight - 44));
+        double previousOffset = offsetOf(memberList);
+        memberList = null;
+        if (scrollHeight > 0) {
+            memberList = new ScrollableList(x, y, w, scrollHeight).setAlwaysShowScrollbar(false).setScrollStep(ROW_STEP);
+            int rowY = 0;
+            for (String member : mine.memberNames) {
+                boolean leader = member.equals(mine.ownerName);
+                var info = online.get(member);
+                UUID target = info == null ? null : info.getProfile().getId();
+                boolean canKick = data.isOwner && !leader && target != null;
+                addPerson(memberList, w - LIST_GUTTER, rowY, member, target,
+                    leader ? "队长" : member.equals("离线") ? "离线" : "成员",
+                    canKick ? "踢出" : "", UiTheme.NEGATIVE,
+                    canKick ? () -> confirmKick(mine.partyId, target, member) : null);
+                rowY += ROW_STEP;
+            }
+            memberList.setOffset(previousOffset);
+            root.addChild(memberList);
+            y += scrollHeight + 5;
+        }
+        if (data.isOwner) {
+            int buttonWidth = Math.min(70, (w - 4) / 2);
+            root.addChild(EspetroAuiWidgets.button(x, y, buttonWidth, ROW_H, "队伍设置", () -> {
+                settingsOpen = !settingsOpen;
+                rebuildMenuRoot();
+            }));
+            root.addChild(EspetroAuiWidgets.button(x + buttonWidth + 4, y, buttonWidth, ROW_H, "退出队伍", () -> {
+                if (canAct()) NetworkManager.sendPartyLeave();
+            }));
+            y += ROW_STEP;
+            if (settingsOpen) {
+                int settingWidth = (w - 8) / 3;
+                root.addChild(EspetroAuiWidgets.button(x, y, settingWidth, ROW_H, mine.locked ? "解锁" : "锁定", () -> {
+                    if (canAct()) NetworkManager.sendPartyToggleLock(mine.partyId);
+                }));
+                root.addChild(EspetroAuiWidgets.button(x + settingWidth + 4, y, settingWidth, ROW_H, "密码", () -> {
+                    if (canAct()) minecraft.setScreen(new SetPartyPasswordScreen(this, mine.partyId));
+                }));
+                root.addChild(EspetroAuiWidgets.button(x + (settingWidth + 4) * 2, y, settingWidth, ROW_H, "解散",
+                    () -> confirmDisband(mine)).setTextColor(UiTheme.NEGATIVE));
+                y += ROW_STEP;
+            }
+        } else {
+            root.addChild(EspetroAuiWidgets.button(x, y, Math.min(69, w), ROW_H, "退出队伍", () -> {
+                if (canAct()) NetworkManager.sendPartyLeave();
+            }));
+            y += ROW_STEP;
+        }
+        return y + 9;
+    }
 
-        // 队伍列表
-        if (latest.parties.isEmpty()) {
-            root.addChild(EspetroAuiWidgets.centeredText(panelX, y + 20, panelW,
-                "暂无队伍，点击上方按钮创建", UiTheme.TEXT_THIRD));
+    private void confirmKick(UUID partyId, UUID target, String member) {
+        if (!canAct()) return;
+        minecraft.setScreen(new ConfirmScreen(confirmed -> {
+            if (confirmed && canAct()) NetworkManager.sendPartyKick(partyId, target);
+            minecraft.setScreen(this);
+        }, Component.literal("踢出队员"), Component.literal(member)));
+    }
+
+    private void confirmDisband(PartyListPacket.PartyInfo party) {
+        if (!canAct()) return;
+        minecraft.setScreen(new ConfirmScreen(confirmed -> {
+            if (confirmed && canAct()) NetworkManager.sendPartyDisband(party.partyId);
+            minecraft.setScreen(this);
+        }, Component.literal("解散队伍"), Component.literal(party.ownerName + " 的队伍")));
+    }
+
+    private void addPublicParties(GuiElement root, PartyListPacket data, int x, int y, int w) {
+        LobbyUi.section(root, x, y, w, "公开队伍");
+        y += 18;
+        double previousOffset = offsetOf(publicList);
+        publicList = null;
+        var parties = data.parties.stream().filter(p -> !p.partyId.equals(data.myPartyId)).toList();
+        if (parties.isEmpty()) {
+            if (receivedList) root.addChild(EspetroAuiWidgets.text(x, y + 3, "暂无公开队伍", UiTheme.TEXT_SECOND));
             return;
         }
-
-        int listW = panelW - 24;
-        int listY = y;
-
-        // 列表底板：一次卡片包住所有队伍行（行背景在其上层绘制）
-        int listH = 0;
-        for (PartyListPacket.PartyInfo p : latest.parties) {
-            boolean mine = p.myPartyId != null && p.myPartyId.equals(latest.myPartyId);
-            listH += mine ? 30 : 16;
+        int viewportHeight = Math.max(0, height - LobbyUi.EDGE - LobbyUi.PAD - y);
+        publicList = new ScrollableList(x, y, w, viewportHeight).setAlwaysShowScrollbar(false).setScrollStep(ROW_STEP);
+        int rowY = 0;
+        for (var party : parties) {
+            int rowWidth = w - LIST_GUTTER;
+            boolean full = party.memberCount >= data.maxPartySize;
+            boolean canJoin = data.myPartyId == null && !party.locked && !full;
+            String status = party.memberCount + " / " + data.maxPartySize
+                + (party.locked ? "  锁定" : full ? "  已满" : party.hasPassword ? "  密码" : "");
+            var row = LobbyUi.row(0, rowY, canJoin ? rowWidth - ACTION_W - 3 : rowWidth, ROW_H,
+                party.ownerName + " 的队伍", "", status, false, null);
+            row.setTooltip(List.of(Component.literal(party.ownerName + " 的队伍"), Component.literal(status)));
+            publicList.addChild(row);
+            if (canJoin) publicList.addChild(EspetroAuiWidgets.button(rowWidth - ACTION_W, rowY, ACTION_W, ROW_H, "加入", () -> {
+                if (!canAct()) return;
+                if (party.hasPassword) minecraft.setScreen(new JoinPartyScreen(this, party.partyId));
+                else NetworkManager.sendPartyJoin(party.partyId, "");
+            }));
+            rowY += ROW_STEP;
         }
-        root.addChild(EspetroAuiWidgets.card(panelX + 4, listY - 6, panelW - 8, listH + 10));
+        publicList.setOffset(previousOffset);
+        root.addChild(publicList);
+    }
 
-        for (PartyListPacket.PartyInfo p : latest.parties) {
-            String lockIcon = p.locked ? "🔒 " : "";
-            String pwIcon = p.hasPassword ? " 🔑" : "";
-            boolean isMyParty = p.myPartyId != null && p.myPartyId.equals(latest.myPartyId);
-            boolean canManage = isMyParty && latest.isOwner;
-            String infoText = "[" + p.memberCount + "/" + latest.maxPartySize + "]";
-            String nameText = (isMyParty ? "● " : "") + p.ownerName + " 的队伍";
-
-            // 队伍名称行：己方队伍薄底 + 左侧色条，其余行 hover 高亮
-            root.addChild(new PartyRowBackground(panelX + 8, listY - 4, panelW - 16,
-                isMyParty ? 26 : 14, isMyParty));
-
-            EspetroAuiWidgets.Text nameLine = EspetroAuiWidgets.text(panelX + 16, listY,
-                EspetroAuiWidgets.trimToWidth(lockIcon + nameText + pwIcon + "  " + infoText, listW - 120),
-                UiTheme.TEXT);
-            nameLine.setShadow(true);
-            root.addChild(nameLine);
-
-            if (canManage) {
-                // 锁定 / 密码 / 解散：紧跟在队伍名字后面（右对齐，先算宽度再裁队名）
-                String lockLabel = p.locked ? "解锁" : "锁定";
-                int lbw = EspetroAuiWidgets.textButtonWidth(lockLabel);
-                int pwdbw = EspetroAuiWidgets.textButtonWidth("密码");
-                int dbw = EspetroAuiWidgets.textButtonWidth("解散");
-                int right = panelX + panelW - 16;
-                int bx1 = right - dbw - lbw - pwdbw - 12;
-                root.addChild(EspetroAuiWidgets.button(bx1, listY - 2, lbw, 14, lockLabel,
-                    () -> {
-                        if (!tutorialPreviewMode) NetworkManager.sendPartyToggleLock(p.partyId);
-                    })
-                    .setTextColor(p.locked ? UiTheme.POSITIVE : UiTheme.WARNING));
-                root.addChild(EspetroAuiWidgets.button(bx1 + lbw + 6, listY - 2, pwdbw, 14, "密码",
-                    () -> {
-                        if (!tutorialPreviewMode) {
-                            Minecraft.getInstance().setScreen(
-                                new SetPartyPasswordScreen(this, p.partyId));
-                        }
-                    })
-                    .setTextColor(UiTheme.GOLD));
-                root.addChild(EspetroAuiWidgets.button(bx1 + lbw + pwdbw + 12, listY - 2, dbw, 14, "解散",
-                    () -> {
-                        if (!tutorialPreviewMode) NetworkManager.sendPartyDisband(p.partyId);
-                    })
-                    .setTextColor(UiTheme.NEGATIVE));
-            } else if (latest.myPartyId == null && !p.locked) {
-                int jbw = EspetroAuiWidgets.textButtonWidth("加入");
-                root.addChild(EspetroAuiWidgets.button(
-                    panelX + panelW - 30 - jbw, listY - 2, jbw, 14,
-                    "加入", () -> {
-                        if (!tutorialPreviewMode) {
-                            if (p.hasPassword) {
-                                Minecraft.getInstance().setScreen(
-                                    new JoinPartyScreen(this, p.partyId));
-                            } else {
-                                NetworkManager.sendPartyJoin(p.partyId, "");
-                            }
-                        }
-                    })
-                    .setTextColor(UiTheme.POSITIVE));
+    private Map<String, PlayerInfo> onlineProfiles() {
+        var result = new LinkedHashMap<String, PlayerInfo>();
+        if (connection != null && !preview) {
+            for (PlayerInfo player : connection.getOnlinePlayers()) {
+                result.put(player.getProfile().getName(), player);
             }
+        }
+        return result;
+    }
 
-            if (isMyParty) {
-                // 成员名单显示在队伍名称下面（队长与队员都能看到）
-                String members = !p.memberNames.isEmpty()
-                    ? "成员： " + String.join("， ", p.memberNames)
-                    : "成员： （同步中…）";
-                root.addChild(EspetroAuiWidgets.text(panelX + 28, listY + 12,
-                    EspetroAuiWidgets.trimToWidth(members, listW - 16),
-                    p.memberNames.isEmpty() ? UiTheme.TEXT_THIRD : UiTheme.TEXT_SECOND));
-                listY += 30;
-            } else {
-                listY += 16;
+    private void addOnlinePlayers(GuiElement root, PartyListPacket data, PartyListPacket.PartyInfo mine,
+                                  Map<String, PlayerInfo> online, int x, int w) {
+        LobbyUi.section(root, x, CONTENT_TOP, w, "在线玩家");
+        int y = SEARCH_Y + SEARCH_H + 4;
+        var invite = presence == null ? null : presence.invitation();
+        if (invite != null) {
+            String title = invite.ownerName() + " 的邀请";
+            var row = LobbyUi.row(x, y, w - 82, ROW_H, title, "", "", true, null);
+            row.setTooltip(List.of(Component.literal(title)));
+            root.addChild(row);
+            root.addChild(EspetroAuiWidgets.primaryButton(x + w - 79, y, 38, ROW_H, "接受",
+                () -> requestPresence("accept", invite.party().toString())));
+            root.addChild(EspetroAuiWidgets.button(x + w - 38, y, 38, ROW_H, "拒绝",
+                () -> requestPresence("decline", invite.party().toString())));
+            y += ROW_STEP;
+        }
+
+        var candidates = new LinkedHashMap<String, LobbyQueryPacket.Row>();
+        if (presence != null) for (var row : presence.candidates()) candidates.put(row.key(), row);
+        var people = new LinkedHashMap<String, String>();
+        UUID self = minecraft.player == null ? null : minecraft.player.getUUID();
+        for (PlayerInfo player : online.values()) {
+            if (!player.getProfile().getId().equals(self)) {
+                people.put(player.getProfile().getId().toString(), player.getProfile().getName());
             }
+        }
+        for (var candidate : candidates.values()) people.putIfAbsent(candidate.key(), candidate.title());
+
+        String query = playerSearch == null ? "" : playerSearch.getValue().strip().toLowerCase(Locale.ROOT);
+        var names = new ArrayList<>(people.entrySet());
+        names.removeIf(pair -> !pair.getValue().toLowerCase(Locale.ROOT).contains(query));
+        names.sort(Comparator.comparing(Map.Entry<String, String>::getValue, String.CASE_INSENSITIVE_ORDER)
+            .thenComparing(Map.Entry::getKey));
+
+        double previousOffset = offsetOf(onlineList);
+        onlineList = null;
+        if (names.isEmpty()) {
+            String state = !query.isEmpty() ? "没有匹配的玩家" : presence == null ? "正在读取在线玩家…" : "暂无其他在线玩家";
+            root.addChild(EspetroAuiWidgets.text(x, y + 3, state, UiTheme.TEXT_SECOND));
+            return;
+        }
+        onlineList = new ScrollableList(x, y, w, Math.max(0, height - LobbyUi.EDGE - LobbyUi.PAD - y))
+            .setAlwaysShowScrollbar(false).setScrollStep(ROW_STEP);
+        boolean ownerCanInvite = data.isOwner && mine != null && !mine.locked && mine.memberCount < data.maxPartySize;
+        int rowY = 0;
+        for (var person : names) {
+            var candidate = candidates.get(person.getKey());
+            boolean inMyParty = mine != null && mine.memberNames.contains(person.getValue());
+            String status = inMyParty ? "本队成员" : "在线";
+            if (candidate != null && !candidate.subtitle().isBlank()) status = candidate.subtitle();
+            else if (!inMyParty && ownerCanInvite && presence != null && candidate == null) status = "不可邀请";
+            boolean canInvite = candidate != null && candidate.subtitle().isBlank() && ownerCanInvite && !inMyParty;
+            PlayerInfo info = online.get(person.getValue());
+            UUID profileId = info == null ? null : info.getProfile().getId();
+            addPerson(onlineList, w - LIST_GUTTER, rowY, person.getValue(), profileId, status,
+                canInvite ? "邀请加入" : "", UiTheme.WARNING,
+                canInvite ? () -> requestPresence("invite", person.getKey()) : null);
+            rowY += ROW_STEP;
+        }
+        onlineList.setOffset(previousOffset);
+        root.addChild(onlineList);
+    }
+
+    private void addPerson(ScrollableList list, int w, int y, String name, UUID player, String status,
+                           String action, int actionColor, Runnable callback) {
+        boolean hasAction = callback != null;
+        int buttonWidth = hasAction ? (status.equals("成员") ? 25 : ACTION_W) : 0;
+        int rowWidth = w - (hasAction ? buttonWidth + 3 : 0);
+        var entry = new GuiElement(0, y, rowWidth, ROW_H) {
+            @Override
+            public void draw(GuiGraphics g, int refX, int refY, int sw, int sh, int mx, int my, float partialTick) {
+                int x = refX + getX(), top = refY + getY();
+                g.fill(x, top, x + rowWidth, top + ROW_H, UiTheme.CONTROL_NORMAL);
+                var info = player == null || connection == null ? null : connection.getPlayerInfo(player);
+                UUID portraitId = player == null ? UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8)) : player;
+                var skin = info == null ? DefaultPlayerSkin.getDefaultSkin(portraitId) : info.getSkinLocation();
+                PlayerFaceRenderer.draw(g, skin, x + 4, top + 3, 11);
+                int statusWidth = hasAction && !status.equals("成员") ? 0 : font.width(status);
+                int textWidth = Math.max(0, rowWidth - 23 - statusWidth);
+                g.drawString(font, font.plainSubstrByWidth(name, textWidth), x + 19, top + 5, UiTheme.TEXT, false);
+                if (statusWidth > 0) {
+                    g.drawString(font, status, x + rowWidth - statusWidth - 4, top + 5, UiTheme.TEXT_SECOND, false);
+                }
+            }
+        };
+        entry.setTooltip(List.of(Component.literal(name), Component.literal(status)));
+        list.addChild(entry);
+        if (hasAction) {
+            var button = EspetroAuiWidgets.button(w - buttonWidth, y, buttonWidth, ROW_H, action, callback)
+                .setTextColor(actionColor);
+            if (actionColor == UiTheme.WARNING) {
+                button.setColors(UiTheme.WARNING_SOFT, UiTheme.CONTROL_HOVER, UiTheme.CONTROL_SELECTED);
+            }
+            list.addChild(button);
         }
     }
 
-    /** 队伍行底色：己方队伍用强调色薄底 + 左侧色条，其余行 hover 高亮。 */
-    private static final class PartyRowBackground extends GuiElement {
-        private final boolean mine;
-
-        PartyRowBackground(int x, int y, int width, int height, boolean mine) {
-            super(x, y, width, height);
-            this.mine = mine;
-        }
-
-        @Override
-        public void draw(GuiGraphics graphics, int refX, int refY, int screenWidth,
-                         int screenHeight, int mouseX, int mouseY, float opacity) {
-            if (!isVisible()) return;
-            int bx = refX + getX();
-            int by = refY + getY();
-            int bw = getWidth();
-            int bh = getHeight();
-            if (mine) {
-                UiPaint.roundRect(graphics, bx, by, bw, bh, UiTheme.RADIUS_CONTROL,
-                    UiTheme.CONTROL_SELECTED);
-            } else if (mouseX >= bx && mouseX < bx + bw && mouseY >= by && mouseY < by + bh) {
-                UiPaint.roundRect(graphics, bx, by, bw, bh, UiTheme.RADIUS_CONTROL,
-                    UiTheme.CONTROL_HOVER);
-            }
-        }
+    private static double offsetOf(ScrollableList list) {
+        return list == null ? 0 : list.getOffset();
     }
 
     @Override
     public void tick() {
         super.tick();
+        if (playerSearch != null) playerSearch.tick();
         refreshTimer++;
-        if (refreshTimer % 60 == 0) {
-            // 每 3 秒拉取最新队伍列表
-            NetworkManager.requestPartyList();
+        if (refreshTimer == 1 || refreshTimer % 60 == 0) {
+            if (canAct()) {
+                requestPresence("party", "");
+                NetworkManager.requestPartyList();
+            }
         }
     }
 
     @Override
     public void onClose() {
-        super.onClose();
+        if (parent == null) super.onClose();
+        else minecraft.setScreen(parent);
     }
 
     @Override
@@ -335,6 +568,9 @@ public final class PartyScreen extends EspetroMenuScreen {
         }
 
         @Override
+        public void onClose() { Minecraft.getInstance().setScreen(parent); }
+
+        @Override
         public boolean shouldCloseOnEsc() { return true; }
         @Override
         public boolean isPauseScreen() { return false; }
@@ -420,6 +656,9 @@ public final class PartyScreen extends EspetroMenuScreen {
         }
 
         @Override
+        public void onClose() { Minecraft.getInstance().setScreen(parent); }
+
+        @Override
         public boolean shouldCloseOnEsc() { return true; }
         @Override
         public boolean isPauseScreen() { return false; }
@@ -501,6 +740,9 @@ public final class PartyScreen extends EspetroMenuScreen {
                 "返回", () -> Minecraft.getInstance().setScreen(parent))
                 .setTextColor(UiTheme.TEXT_SECOND));
         }
+
+        @Override
+        public void onClose() { Minecraft.getInstance().setScreen(parent); }
 
         @Override
         public boolean shouldCloseOnEsc() { return true; }

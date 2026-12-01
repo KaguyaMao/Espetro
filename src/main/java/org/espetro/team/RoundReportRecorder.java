@@ -24,6 +24,8 @@ public final class RoundReportRecorder {
         initialDefend = defend;
         active = true;
         org.espetro.stats.RoundScoring.begin();
+        var server = Espetro.getServer();
+        if (server != null) LobbyArchive.begin(server);
     }
 
     public void record(boolean attack, int before, int after, RoundReport.Reason reason) {
@@ -36,6 +38,7 @@ public final class RoundReportRecorder {
         active = false;
         tickets.clear();
         org.espetro.stats.RoundScoring.reset();
+        LobbyArchive.reset();
     }
 
     public RoundReport finish(int attack, int defend) {
@@ -62,16 +65,8 @@ public final class RoundReportRecorder {
                 member != null && member.leader, member != null && member.fireteamLeader, role,
                 safe(stat.classIcon), safe(stat.classIconImage), safe(stat.classId), org.espetro.stats.RoundScoring.score(stat.uuid)));
         }
-        List<RoundReport.Ticket> visibleTickets = tickets;
-        if (org.espetro.stats.RoundScoreConfig.hidden()) {
-            visibleTickets = tickets.stream().map(ticket -> switch (ticket.reason().cause()) {
-                case DEATH, VEHICLE, FOB -> new RoundReport.Ticket(ticket.tick(), ticket.attack(),
-                    ticket.before(), ticket.after(), RoundReport.Reason.OTHER);
-                default -> ticket;
-            }).toList();
-        }
         var report = new RoundReport(active ? Math.max(0, now() - startTick) : 0,
-            active ? initialAttack : attack, active ? initialDefend : defend, visibleTickets, rows);
+            active ? initialAttack : attack, active ? initialDefend : defend, tickets, rows);
         active = false;
         return report;
     }

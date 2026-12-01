@@ -58,10 +58,22 @@ public final class MapVoteScreen extends EspetroMenuScreen {
         if (mc == null) return;
 
         for (MapVoteStatePacket.Candidate c : latest.candidates) {
-            String key = c.mapFolder;
-            if (previewTextureCache.containsKey(key)) continue;
-            Path previewPath = MapVotePreviewResolver.resolve(mc.gameDirectory.toPath(), key);
-            if (previewPath == null) continue;
+            loadPreview(c.mapFolder);
+        }
+    }
+
+    private static PreviewTexture loadPreview(String key) {
+        var cached = previewTextureCache.get(key);
+        if (cached != null) return cached;
+        var mc = Minecraft.getInstance();
+        return loadPreview(key, MapVotePreviewResolver.resolve(mc.gameDirectory.toPath(), key));
+    }
+
+    private static PreviewTexture loadPreview(String key, Path previewPath) {
+            var cached = previewTextureCache.get(key);
+            if (cached != null) return cached;
+            var mc = Minecraft.getInstance();
+            if (previewPath == null) return null;
 
             try (InputStream in = Files.newInputStream(previewPath)) {
                 NativeImage image = NativeImage.read(in);
@@ -71,11 +83,67 @@ public final class MapVoteScreen extends EspetroMenuScreen {
                 ResourceLocation rl = ResourceLocation.fromNamespaceAndPath(
                     "espetro", "map_preview/" + Integer.toHexString(key.hashCode()));
                 mc.getTextureManager().register(rl, texture);
-                previewTextureCache.put(key, new PreviewTexture(rl, texW, texH));
+                var result = new PreviewTexture(rl, texW, texH);
+                previewTextureCache.put(key, result);
+                return result;
             } catch (IOException e) {
-                // 解码失败视为无预览图
+                return null;
+            }
+    }
+
+    static boolean drawLobbyPreview(GuiGraphics graphics, String map, int x, int y, int w, int h) {
+        return blitPreview(graphics, loadPreview(map), x, y, w, h);
+    }
+
+    static boolean drawLobbyCardPreview(GuiGraphics graphics, String map, int x, int y, int w, int h) {
+        var preview = loadPreview(map);
+        if (preview == null || w <= 0 || h <= 0) return false;
+        var crop = CurrentMapBackgroundRenderer.aspectFillCrop(preview.texW(), preview.texH(), w, h);
+        graphics.blit(preview.location(), x, y, w, h, crop.u(), crop.v(), crop.width(), crop.height(),
+            preview.texW(), preview.texH());
+        return true;
+    }
+
+    static boolean drawLobbyTactical(GuiGraphics graphics, String map, int x, int y, int w, int h) {
+        if (org.espetro.mapconfig.PathSafety.validateMapFolderName(map).isPresent()) return false;
+        String key = "tactical:" + map;
+        var cached = previewTextureCache.get(key);
+        if (cached != null) return blitPreview(graphics, cached, x, y, w, h);
+        try {
+            Path root = Minecraft.getInstance().gameDirectory.toPath().resolve("EsWorld");
+            Path folder = org.espetro.mapconfig.PathSafety.resolveChildDir(root, map);
+            Path image = folder.resolve("map.png");
+            if (!Files.isRegularFile(image, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+            return blitPreview(graphics, loadPreview(key, image), x, y, w, h);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static boolean drawLobbyTacticalFallback(GuiGraphics graphics, String version, String fallback,
+                                            int x, int y, int w, int h) {
+        if (version == null || !version.matches("[a-f0-9]{64}") || fallback == null || fallback.isEmpty()) return false;
+        String key = "remote:" + version;
+        var cached = previewTextureCache.get(key);
+        if (cached == null) {
+            try (var input = new java.io.ByteArrayInputStream(java.util.Base64.getDecoder().decode(fallback))) {
+                NativeImage image = NativeImage.read(input);
+                var id = new ResourceLocation("espetro", "map_preview/remote_" + version);
+                cached = new PreviewTexture(id, image.getWidth(), image.getHeight());
+                Minecraft.getInstance().getTextureManager().register(id, new DynamicTexture(image));
+                previewTextureCache.put(key, cached);
+            } catch (IOException | IllegalArgumentException e) {
+                return false;
             }
         }
+        return blitPreview(graphics, cached, x, y, w, h);
+    }
+
+    private static boolean blitPreview(GuiGraphics graphics, PreviewTexture preview, int x, int y, int w, int h) {
+        if (preview == null || w <= 0 || h <= 0) return false;
+        graphics.blit(preview.location(), x, y, w, h, 0, 0, preview.texW(), preview.texH(),
+            preview.texW(), preview.texH());
+        return true;
     }
 
     public static void update(MapVoteStatePacket packet) {

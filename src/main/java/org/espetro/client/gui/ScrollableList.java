@@ -21,6 +21,7 @@ public class ScrollableList extends GuiElement {
     private double scrollVelocity = 0;
     private int maxScroll = 0;
     private int scrollStep = 12;
+    private boolean drawScrollbar = true;
     private boolean alwaysShowScrollbar = true;
     private boolean dirty = true;
     private long lastDraw = System.currentTimeMillis();
@@ -51,6 +52,11 @@ public class ScrollableList extends GuiElement {
 
     public ScrollableList setAlwaysShowScrollbar(boolean alwaysShowScrollbar) {
         this.alwaysShowScrollbar = alwaysShowScrollbar;
+        return this;
+    }
+
+    public ScrollableList hideScrollbar() {
+        drawScrollbar = false;
         return this;
     }
 
@@ -149,7 +155,7 @@ public class ScrollableList extends GuiElement {
             mouseX, mouseY, opacity);
         graphics.disableScissor();
 
-        if (alwaysShowScrollbar || maxScroll > 0) {
+        if (drawScrollbar && (alwaysShowScrollbar || maxScroll > 0)) {
             int trackX = refX + getWidth() - SCROLLBAR_W;
             int trackY = refY;
             int trackH = getHeight();

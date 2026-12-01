@@ -133,10 +133,10 @@ public final class TacticalHud {
         int maxWidth = Math.max(52, Math.min(PREVIOUS_MAX_ROSTER_WIDTH * 3 / 2, g.guiWidth() - inset * 2));
         Component hint = Component.translatable(expanded ? "hud.espetro.squad.hide" : "hud.espetro.squad.show",
             TOGGLE.getTranslatedKeyMessage());
-        String heading = squad == null ? "" : "[" + squad.displayId + "] " + squad.name;
+        String heading = squad == null ? "" : squad.name;
         int width = Math.max(52, mc.font.width(hint) + 10);
         if (expanded) {
-            width = Math.max(width, mc.font.width(heading) + 10);
+            width = Math.max(width, mc.font.width(heading) + 25);
             for (SquadMemberInfo member : members) width = Math.max(width, mc.font.width(member.playerName) + 39);
         }
         width = Math.min(Math.round(Math.min(width, PREVIOUS_MAX_ROSTER_WIDTH) * 1.5f), maxWidth);
@@ -150,13 +150,17 @@ public final class TacticalHud {
             y = bottom - ROW * (visibleRows + (expanded ? 2 : 1));
             g.fill(x, y, x + width, bottom, UiTheme.alpha(UiTheme.HUD_SURFACE, opacity));
             if (expanded) {
+                drawSquadBadge(g, x + 4, y + 1, Integer.toString(squad.displayId), true, opacity);
                 drawLabel(g, mc.font, heading,
-                    x + 5, y + 2, width - 10, UiTheme.alpha(UiTheme.WORLD_POSITIVE, opacity));
+                    x + 19, y + 2, width - 24, UiTheme.alpha(UiTheme.WORLD_POSITIVE, opacity));
                 Map<UUID, Speaker> byPlayer = new java.util.HashMap<>();
                 for (Speaker speaker : active) byPlayer.put(speaker.id(), speaker);
                 for (int i = 0; i < visibleRows; i++) {
                     SquadMemberInfo member = members.get(i);
                     int rowY = y + ROW * (i + 1);
+                    int state = org.espetro.client.HcrTacticalMapBridge.rosterStatus(member.uuid);
+                    if (state == 2) g.fill(x + 6, rowY, x + width, rowY + ROW, UiTheme.alpha(0x79912D2D, opacity));
+                    drawRosterStatus(g, state, x + width - 25, rowY + 2, opacity);
                     boolean joinsPrevious = i > 0 && members.get(i - 1).fireteam == member.fireteam;
                     boolean joinsNext = i + 1 < visibleRows && members.get(i + 1).fireteam == member.fireteam;
                     drawFireteamBar(g, x + 3, rowY, ROW, fireteamColor(member.fireteam),
@@ -186,7 +190,8 @@ public final class TacticalHud {
             if (squadNumber == null) squadNumber = MatchScoreboardScreen.squadNumberFor(speaker.id());
             String badge = squadNumber == null ? "–" : Integer.toString(squadNumber);
             g.fill(voiceX, voiceY, voiceX + voiceWidth, voiceY + ROW - 1, UiTheme.HUD_SURFACE);
-            drawLabel(g, mc.font, badge, voiceX + 3, voiceY + 2, 15, color);
+            if (squadNumber != null) drawSquadBadge(g, voiceX + 4, voiceY + 1, badge,
+                squad != null && squad.displayId == squadNumber, 1);
             drawHead(g, mc, speaker.id(), voiceX + 19, voiceY + 2, 1f);
             drawRole(g, speaker.id(), ClientTacticalState.className(speaker.id()), voiceX + 30, voiceY + 1, color);
             drawLabel(g, mc.font, speaker.name(), voiceX + 43, voiceY + 2, voiceWidth - 61, color);
@@ -196,6 +201,31 @@ public final class TacticalHud {
 
     private static int anchoredX(int screenWidth, int width, int inset, boolean right) {
         return right ? screenWidth - inset - width : inset;
+    }
+
+    static void drawSquadBadge(GuiGraphics g, int x, int y, String number, boolean own, float opacity) {
+        ResourceLocation texture = ResourceLocation.fromNamespaceAndPath("espetro",
+            "textures/gui/overhead/" + (own ? "self_squad_leader.png" : "squad_leader.png"));
+        g.setColor(1, 1, 1, opacity);
+        g.blit(texture, x, y, 11, 11, 0, 0, 64, 64, 64, 64);
+        g.setColor(1, 1, 1, 1);
+        var font = Minecraft.getInstance().font;
+        g.pose().pushPose();
+        float scale = .72f;
+        g.pose().translate(x + (11 - font.width(number) * scale) / 2f,
+            y + (11 - font.lineHeight * scale) / 2f, 0);
+        g.pose().scale(scale, scale, 1);
+        g.drawString(font, number, 0, 0, UiTheme.alpha(0xFF0B140E, opacity), false);
+        g.pose().popPose();
+    }
+
+    static void drawRosterStatus(GuiGraphics g, int state, int x, int y, float opacity) {
+        if (state == 0) return;
+        g.setColor(1, state == 2 ? .36f : 1, state == 2 ? .32f : 1, opacity);
+        g.blit(ResourceLocation.fromNamespaceAndPath("espetro",
+            "textures/gui/tactical/" + (state == 2 ? "revive" : "deaths") + ".png"),
+            x, y, 8, 8, 0, 0, 8, 8, 8, 8);
+        g.setColor(1, 1, 1, 1);
     }
 
     static void drawHead(GuiGraphics g, Minecraft mc, UUID player, int x, int y, float opacity) {

@@ -18,6 +18,7 @@ public class SquadSyncPacket {
     private final List<String> commanderNames;
     private final double teammateNameTagDistance;
     private final String selectedClassId;
+    private final String selectedVariantId;
 
     public SquadSyncPacket(String team, List<UnifiedDeployScreenPacket.SquadInfo> squads, int mySquadId) {
         this(team, squads, mySquadId, new ArrayList<>(), 10.0);
@@ -31,6 +32,13 @@ public class SquadSyncPacket {
     public SquadSyncPacket(String team, List<UnifiedDeployScreenPacket.SquadInfo> squads, int mySquadId,
                            List<String> commanderNames, double teammateNameTagDistance,
                            String selectedClassId) {
+        this(team, squads, mySquadId, commanderNames, teammateNameTagDistance, selectedClassId, "");
+    }
+
+    public SquadSyncPacket(String team, List<UnifiedDeployScreenPacket.SquadInfo> squads, int mySquadId,
+                           List<String> commanderNames, double teammateNameTagDistance,
+                           String selectedClassId, String selectedVariantId) {
+        this.selectedVariantId = java.util.Objects.toString(selectedVariantId, "");
         this.team = team == null ? "" : team;
         this.squads = squads != null ? squads : new ArrayList<>();
         this.mySquadId = mySquadId;
@@ -55,7 +63,7 @@ public class SquadSyncPacket {
         double teammateNameTagDistance = buf.readDouble();
         String selectedClassId = buf.readUtf();
         return new SquadSyncPacket(team, squads, mySquadId, commanderNames,
-            teammateNameTagDistance, selectedClassId);
+            teammateNameTagDistance, selectedClassId, buf.readUtf());
     }
 
     public void write(FriendlyByteBuf buf) {
@@ -71,6 +79,7 @@ public class SquadSyncPacket {
         }
         buf.writeDouble(teammateNameTagDistance);
         buf.writeUtf(selectedClassId);
+        buf.writeUtf(selectedVariantId);
     }
 
     public void handle(Supplier<NetworkEvent.Context> ctx) {
@@ -105,6 +114,8 @@ public class SquadSyncPacket {
     public double getTeammateNameTagDistance() {
         return teammateNameTagDistance;
     }
+
+    public String getSelectedVariantId() { return selectedVariantId; }
 
     public String getSelectedClassId() {
         return selectedClassId;

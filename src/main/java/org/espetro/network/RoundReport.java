@@ -16,6 +16,15 @@ public record RoundReport(int duration, int initialAttack, int initialDefend,
         players = List.copyOf(players);
     }
 
+    public RoundReport forPublicDisplay() {
+        if (!org.espetro.stats.RoundScoreConfig.hidden()) return this;
+        var visible = tickets.stream().map(ticket -> switch (ticket.reason().cause()) {
+            case DEATH, VEHICLE, FOB -> new Ticket(ticket.tick(), ticket.attack(), ticket.before(), ticket.after(), Reason.OTHER);
+            default -> ticket;
+        }).toList();
+        return new RoundReport(duration, initialAttack, initialDefend, visible, players);
+    }
+
     public enum Cause { OTHER, DEATH, VEHICLE, FOB, CAPTURE }
 
     public record Reason(Cause cause, String label, String icon, String squad, List<String> occupants) {

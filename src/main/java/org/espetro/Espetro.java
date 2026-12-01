@@ -657,6 +657,7 @@ public class Espetro {
         public static void onServerTick(TickEvent.ServerTickEvent event) {
             if (event.phase == TickEvent.Phase.END) {
                 org.espetro.stats.RoundScoring.tick(event.getServer());
+                org.espetro.team.LobbyArchive.tick(event.getServer());
                 GameStateManager.getInstance().onServerTick();
                 ServerRuntimeMaintenance.getInstance().onServerTick();
                 BastionManager.getInstance().tickDerivedTacticalState(event.getServer());

@@ -22,6 +22,9 @@ public final class PartyManager {
     private final Map<UUID, PartyData> partiesByOwner = new LinkedHashMap<>();
     /** 成员 → 所属队伍 ID 反向索引。 */
     private final Map<UUID, UUID> playerPartyMap = new HashMap<>();
+    private final Map<UUID, Invitation> invitations = new HashMap<>();
+
+    public record Invitation(UUID party, UUID owner, String ownerName, long expiresAt) {}
 
     private PartyManager() {
         INSTANCE = this;
@@ -76,6 +79,7 @@ public final class PartyManager {
     public void disbandParty(UUID partyId) {
         PartyData party = partiesByOwner.remove(partyId);
         if (party == null) return;
+        invitations.values().removeIf(invite -> invite.party().equals(partyId));
         for (UUID m : party.members) {
             playerPartyMap.remove(m);
         }
@@ -100,18 +104,63 @@ public final class PartyManager {
     // -------------------- 加入 / 离开 --------------------
 
     public String joinParty(UUID partyId, ServerPlayer player, String password) {
+        return joinParty(partyId, player, password, false);
+    }
+
+    private String joinParty(UUID partyId, ServerPlayer player, String password, boolean invited) {
         PartyData party = partiesByOwner.get(partyId);
         if (party == null) return "该队伍不存在。";
         if (isInParty(player.getUUID())) return "你已在其他队伍中，请先退出。";
         if (party.locked) return "该队伍已锁定，无法加入。";
         if (party.members.size() >= maxPartySize) return "该队伍已满员（上限 " + maxPartySize + " 人）。";
-        if (party.password != null && !party.password.isEmpty() && !party.password.equals(password)) {
+        if (!invited && party.password != null && !party.password.isEmpty() && !party.password.equals(password)) {
             return "密码错误。";
         }
         party.members.add(player.getUUID());
         playerPartyMap.put(player.getUUID(), partyId);
+        invitations.remove(player.getUUID());
         broadcastPartyList();
         return null; // 成功
+    }
+
+    public boolean canInvite(UUID player) {
+        var party = getPartyByMember(player);
+        return party != null && party.ownerId.equals(player) && !party.locked && party.members.size() < maxPartySize;
+    }
+
+    public Invitation invitation(UUID player) {
+        var invite = invitations.get(player);
+        if (invite != null && (invite.expiresAt() < System.currentTimeMillis() || !canInvite(invite.owner()))) {
+            invitations.remove(player);
+            return null;
+        }
+        return invite;
+    }
+
+    public String invite(ServerPlayer owner, UUID targetId) {
+        var target = owner.server.getPlayerList().getPlayer(targetId);
+        if (!canInvite(owner.getUUID()) || target == null || isInParty(targetId)) return "当前无法邀请该玩家。";
+        var previous = invitation(targetId);
+        if (previous != null) return "该玩家已有待处理的邀请。";
+        var party = getPartyByMember(owner.getUUID());
+        invitations.put(targetId, new Invitation(party.partyId, owner.getUUID(),
+            owner.getGameProfile().getName(), System.currentTimeMillis() + 60_000));
+        target.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+            owner.getGameProfile().getName() + " 邀请你加入队伍。按 ")
+            .append(net.minecraft.network.chat.Component.keybind("key.espetro.class"))
+            .append(" 打开主菜单，再进入组队匹配回复。"));
+        return null;
+    }
+
+    public String answerInvite(ServerPlayer player, UUID partyId, boolean accept) {
+        var invite = invitation(player.getUUID());
+        if (invite == null || !invite.party().equals(partyId)) return "邀请已失效。";
+        invitations.remove(player.getUUID());
+        if (!accept) return null;
+        var current = getParty(partyId);
+        if (current == null || !current.ownerId.equals(invite.owner()) || !current.members.contains(invite.owner())
+            || player.server.getPlayerList().getPlayer(invite.owner()) == null) return "邀请已失效。";
+        return joinParty(partyId, player, "", true);
     }
 
     public boolean leaveParty(UUID playerId) {
@@ -139,8 +188,8 @@ public final class PartyManager {
         if (!party.ownerId.equals(kickerId)) return "只有队长才能踢人。";
         if (kickerId.equals(targetId)) return "不能踢自己，请使用解散队伍。";
 
-        party.members.remove(targetId);
-        playerPartyMap.remove(targetId);
+        if (!party.members.remove(targetId)) return "该玩家不在此队伍中。";
+        playerPartyMap.remove(targetId, partyId);
         if (party.members.isEmpty()) {
             partiesByOwner.remove(partyId);
         }

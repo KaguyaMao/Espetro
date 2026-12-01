@@ -282,8 +282,11 @@ public class ClassCountManager {
             return SelectionResult.UNLOCK_MIN_SQUAD;
         }
 
-        // unlock_per_n：每 N 个小队员解锁 1 个名额
-        if (!freeUnlock && kit.unlockPerN > 0) {
+        // Changing equipment in the current class keeps the existing parent slot.
+        boolean changingClass = !classId.equals(oldClassId);
+        boolean changingVariantOnly = !changingClass && !variantId.equals(oldVariantId);
+
+        if (!freeUnlock && changingClass && kit.unlockPerN > 0) {
             int available = squadSize / kit.unlockPerN;
             if (available <= 0) {
                 return SelectionResult.UNLOCK_PER_N;
@@ -292,11 +295,6 @@ public class ClassCountManager {
                 return SelectionResult.UNLOCK_PER_N_FULL;
             }
         }
-
-        // 同职业换变体时，玩家仍占父职业 1 个名额，不重复检查职业满员；
-        // 换到其它职业时，目标职业人数按当前（不含自己）计算。
-        boolean changingClass = !classId.equals(oldClassId);
-        boolean changingVariantOnly = classId.equals(oldClassId) && !variantId.equals(oldVariantId);
 
         if (kit.teamCount) {
             // maxPlayers = 每小队父职业上限；任意变体选择都计入该上限。
@@ -307,7 +305,7 @@ public class ClassCountManager {
                 return SelectionResult.SQUAD_CLASS_FULL;
             }
             // strict_count：变体有独立上限，但仍叠加在父职业小队计数之上。
-            if (!freeUnlock && kit.strictCount && !variantId.equals(oldVariantId)
+            if (!freeUnlock && kit.strictCount && (changingClass || changingVariantOnly)
                 && countVariantInSquad(team, squadId, classId, variantId) >= variant.maxPlayers) {
                 return SelectionResult.VARIANT_FULL;
             }
@@ -324,7 +322,7 @@ public class ClassCountManager {
                 return SelectionResult.SQUAD_CLASS_FULL;
             }
             // strict_count 变体独立上限；非 strict 时变体不单独限员，只占父职业名额。
-            if (!freeUnlock && kit.strictCount && !variantId.equals(oldVariantId)
+            if (!freeUnlock && kit.strictCount && (changingClass || changingVariantOnly)
                 && getVariantCount(team, classId, variantId) >= variant.maxPlayers) {
                 return SelectionResult.VARIANT_FULL;
             }

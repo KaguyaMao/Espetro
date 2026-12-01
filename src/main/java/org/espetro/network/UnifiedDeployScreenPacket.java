@@ -51,6 +51,20 @@ public class UnifiedDeployScreenPacket {
     private final int classSwitchCooldownRemaining;
     /** 当前接收玩家由服务端确认的职业 ID；空串表示尚未选择。 */
     private final String selectedClassId;
+    private String selectedVariantId = "";
+    private String factionFlag = "";
+
+    public UnifiedDeployScreenPacket withPresentation(String variant, String flag) {
+        selectedVariantId = Objects.toString(variant, "");
+        factionFlag = Objects.toString(flag, "");
+        return this;
+    }
+
+    public String getFactionFlag() { return factionFlag; }
+
+    public String getSelectedVariantId() {
+        return selectedVariantId;
+    }
     /** true 时客户端应打开面板；false 时仅刷新当前已打开的面板和战术缓存。 */
     private final boolean openScreen;
     /** 装备完全解锁模式：客户端据此跳过人数类置灰（位置/冷却/入队判定仍保留）。 */
@@ -241,6 +255,8 @@ public class UnifiedDeployScreenPacket {
         this.openScreen = buf.readBoolean();
         this.selectedClassId = buf.readUtf();
         this.freeUnlock = buf.readBoolean();
+        this.selectedVariantId = buf.readUtf();
+        this.factionFlag = buf.readUtf();
     }
 
     public static UnifiedDeployScreenPacket read(FriendlyByteBuf buf) {
@@ -295,6 +311,8 @@ public class UnifiedDeployScreenPacket {
         buf.writeBoolean(openScreen);
         buf.writeUtf(selectedClassId);
         buf.writeBoolean(freeUnlock);
+        buf.writeUtf(selectedVariantId);
+        buf.writeUtf(factionFlag);
     }
 
     public void handle(Supplier<NetworkEvent.Context> ctx) {
@@ -539,9 +557,16 @@ public class UnifiedDeployScreenPacket {
         public final ItemStack feet;
         public final ItemStack mainHand;
         public final ItemStack offHand;
+        public final List<ItemStack> inventory;
 
         public LoadoutPreview(ItemStack head, ItemStack chest, ItemStack legs, ItemStack feet,
                               ItemStack mainHand, ItemStack offHand) {
+            this(head, chest, legs, feet, mainHand, offHand, List.of());
+        }
+
+        public LoadoutPreview(ItemStack head, ItemStack chest, ItemStack legs, ItemStack feet,
+                              ItemStack mainHand, ItemStack offHand, List<ItemStack> inventory) {
+            this.inventory = inventory.stream().map(ItemStack::copy).toList();
             this.head = copySafe(head);
             this.chest = copySafe(chest);
             this.legs = copySafe(legs);
@@ -563,6 +588,11 @@ public class UnifiedDeployScreenPacket {
             this.feet = buf.readItem();
             this.mainHand = buf.readItem();
             this.offHand = buf.readItem();
+            int count = buf.readVarInt();
+            if (count < 0 || count > 36) throw new IllegalArgumentException("Invalid loadout inventory size");
+            List<ItemStack> items = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) items.add(buf.readItem());
+            this.inventory = List.copyOf(items);
         }
 
         public void write(FriendlyByteBuf buf) {
@@ -572,6 +602,8 @@ public class UnifiedDeployScreenPacket {
             buf.writeItem(feet);
             buf.writeItem(mainHand);
             buf.writeItem(offHand);
+            buf.writeVarInt(inventory.size());
+            for (ItemStack stack : inventory) buf.writeItem(stack);
         }
 
         public boolean isEmpty() {

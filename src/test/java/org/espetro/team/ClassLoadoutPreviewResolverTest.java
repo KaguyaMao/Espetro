@@ -76,6 +76,31 @@ class ClassLoadoutPreviewResolverTest {
         return ClassLoadoutPreviewResolver.resolve(lookup, k, v);
     }
 
+    @Test
+    void fullLoadoutRoundTripsBeyondNineSlotsWithoutRepeatingTheMainHand() {
+        ClassVariantData v = variant();
+        v.commands = new String[]{"minecraft:iron_sword 12", "minecraft:bread 20"};
+        Preview preview = resolve(kit("extended_inventory"), v);
+        assertEquals(12, preview.inventory.size());
+        assertEquals(Items.BREAD, preview.inventory.get(11).getItem());
+        assertEquals(20, preview.inventory.get(11).getCount());
+
+        var original = new org.espetro.network.UnifiedDeployScreenPacket.LoadoutPreview(
+            preview.head, preview.chest, preview.legs, preview.feet,
+            preview.mainHand, preview.offHand, preview.inventory);
+        var buffer = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        try {
+            original.write(buffer);
+            var decoded = new org.espetro.network.UnifiedDeployScreenPacket.LoadoutPreview(buffer);
+            assertEquals(Items.IRON_SWORD, decoded.mainHand.getItem());
+            assertEquals(12, decoded.inventory.size());
+            assertEquals(20, decoded.inventory.get(11).getCount());
+            assertEquals(0, buffer.readableBytes());
+        } finally {
+            buffer.release();
+        }
+    }
+
     // ============ 1. 仅 commands：盔甲自动进入槽位，第一个非盔甲物品进 mainHand ============
 
     @Test
