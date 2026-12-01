@@ -16,7 +16,7 @@ final class RoundEndScoreboard {
     private static final int GROUP_GAP = 2;
     private static final int HEADER = 14;
     private static final String[] SCORE_LABELS = {"战斗", "后勤", "救助", "占领", "总分"};
-    private record Row(String heading, RoundReport.Player player, boolean joinsPrevious, boolean joinsNext, int groupSize) {}
+    private record Row(String heading, RoundReport.Player player, boolean joinsPrevious, boolean joinsNext, int groupSize, int squadNumber, boolean ownSquad) {}
 
     private final List<Row> attack;
     private final List<Row> defend;
@@ -48,8 +48,10 @@ final class RoundEndScoreboard {
         for (var squad : squads.values()) {
             squad.sort(order);
             var first = squad.get(0);
-            rows.add(new Row(first.squad() == 0 ? "未加入小队" : first.squad() + ". " + first.squadName(),
-                null, false, false, 0));
+            rows.add(new Row(first.squad() == 0 ? "未加入小队" : first.squadName(),
+                null, false, false, 0, first.squad(), squad.stream().anyMatch(player ->
+                    Minecraft.getInstance().player != null
+                        && Minecraft.getInstance().player.getUUID().equals(player.id()))));
             for (int i = 0; i < squad.size(); i++) {
                 var player = squad.get(i);
                 boolean previous = i > 0 && squad.get(i - 1).fireteam() == player.fireteam();
@@ -57,7 +59,7 @@ final class RoundEndScoreboard {
                 int count = 1;
                 if (!previous) while (i + count < squad.size() && squad.get(i + count).fireteam() == player.fireteam()) count++;
                 // Draw the centered group letter from the first row using its actual group length.
-                rows.add(new Row("", player, previous, next, previous ? 0 : count));
+                rows.add(new Row("", player, previous, next, previous ? 0 : count, 0, false));
             }
         }
         return List.copyOf(rows);
@@ -94,8 +96,10 @@ final class RoundEndScoreboard {
                 var player = row.player();
                 if (player == null) {
                     if (y + HEADER >= 56 && y < bottom) {
-                        g.fill(x + 3, y, end, y + HEADER - 2, isAttack ? UiTheme.ATTACK_SOFT : UiTheme.DEFEND_SOFT);
-                        RoundEndDetails.draw(g, font, row.heading(), x + 6, y + 2, width - 12, UiTheme.TEXT);
+                        g.fill(x + 3, y, end, y + HEADER - 2, UiTheme.CONTROL_NORMAL);
+                        int offset = row.squadNumber() > 0 ? 14 : 0;
+                        if (offset > 0) TacticalHud.drawSquadBadge(g, x + 5, y, Integer.toString(row.squadNumber()), row.ownSquad(), 1);
+                        RoundEndDetails.draw(g, font, row.heading(), x + 6 + offset, y + 2, width - 12 - offset, UiTheme.TEXT);
                     }
                     y += HEADER;
                     continue;
