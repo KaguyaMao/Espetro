@@ -448,7 +448,7 @@ public final class PartyScreen extends EspetroMenuScreen {
     @Override
     public void onClose() {
         if (parent == null) super.onClose();
-        else minecraft.setScreen(parent);
+        else if (!isFadingOut()) openWithFade(parent, this);
     }
 
     @Override

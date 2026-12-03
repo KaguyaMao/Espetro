@@ -37,8 +37,12 @@ final class LobbyVehiclePreview {
         {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}};
     private static final int[] EDGES = {1, 2, 4};
     private static final int BOX_EDGE = 0xA562DED9;
-    private static final int BOX_FACE = 0x1362DED9;
     private static final int HOVER_FACE = 0x48FFD45C;
+    private static final float BOX_LINE = .2f;
+    private static final float BOX_LINE_HOVER = .7f;
+    private static final int DAMAGE_RED = 0xE5484D;
+    private static final int DAMAGE_BLUE = 0x4D8BE5;
+    private static final int DAMAGE_GREEN = 0x59C46B;
     private static final int GRID_LINE = 0x33469B92;
     private static final int GRID_AXIS = 0x60469B92;
     private static final double ZOOM_STEP = 1.18;
@@ -58,6 +62,7 @@ final class LobbyVehiclePreview {
     private boolean modelFailed;
     private boolean dragging;
     boolean boxes;
+    boolean collisions = true;
 
     void beginDrag() {
         dragging = true;
@@ -92,7 +97,7 @@ final class LobbyVehiclePreview {
     }
 
     void render(GuiGraphics gui, Font font, String id, JsonObject data,
-                int x, int y, int w, int h, int mx, int my) {
+                int x, int y, int w, int h, int mx, int my, float shiftX) {
         if (w < 30 || h < 30) return;
         var client = Minecraft.getInstance();
         boolean changedVehicle = selectVehicle(id);
@@ -113,7 +118,7 @@ final class LobbyVehiclePreview {
         float depth = Math.max(w, h) + 40;
         float feather = (float) (1 / client.getWindow().getGuiScale());
         var modelPose = new PoseStack();
-        modelPose.translate(x + w * .5f, y + h * .46f, depth);
+        modelPose.translate(x + w * .5f + shiftX, y + h * .46f, depth);
         // Reflect world Y into screen space while keeping the lighting normals unit length.
         modelPose.last().pose().scale(scale, -scale, scale);
         modelPose.last().normal().scale(1, -1, 1);
@@ -219,6 +224,7 @@ final class LobbyVehiclePreview {
         ProjectedBox hovered = null;
         float depth = Float.NEGATIVE_INFINITY;
         for (var box : collisionBoxes) {
+            if (!collisions && "Collision".equals(box.part)) continue;
             var corners = new Vector3f[8];
             for (int i = 0; i < corners.length; i++) {
                 corners[i] = projection.transformPosition(box.corners[i], new Vector3f());
@@ -239,17 +245,39 @@ final class LobbyVehiclePreview {
                 }
             }
         }
+        if (projected.isEmpty()) return null;
 
         var out = gui.bufferSource().getBuffer(RenderType.guiOverlay());
         var pose = gui.pose().last().pose();
         for (var box : projected) {
-            if (box != hovered) paintBox(out, pose, box.corners, BOX_FACE, BOX_EDGE, 1, feather);
+            if (box == hovered) continue;
+            int edge = damageColor(box.box.damageRate);
+            paintBox(out, pose, box.corners, (edge & 0x00FFFFFF) | 0x14000000, edge, BOX_LINE, feather);
         }
         if (hovered != null) {
-            paintBox(out, pose, hovered.corners, HOVER_FACE, UiTheme.WORLD_WARNING, 1.35f, feather);
+            paintBox(out, pose, hovered.corners, HOVER_FACE, UiTheme.WORLD_WARNING, BOX_LINE_HOVER, feather);
         }
         gui.flush();
         return hovered == null ? null : hovered.box;
+    }
+
+    /**
+     * Maps the OBB damage rate onto a red → blue → green ramp: 0 is the most fragile section, 1 neutral,
+     * 2 the best protected. Boxes without the field keep the neutral teal outline.
+     */
+    private static int damageColor(double rate) {
+        if (!Double.isFinite(rate)) return BOX_EDGE;
+        double t = Math.max(0, Math.min(2, rate));
+        int rgb = t <= 1 ? mix(DAMAGE_RED, DAMAGE_BLUE, t) : mix(DAMAGE_BLUE, DAMAGE_GREEN, t - 1);
+        return 0xA5000000 | rgb;
+    }
+
+    private static int mix(int from, int to, double t) {
+        double u = Math.max(0, Math.min(1, t));
+        int r = (int) Math.round(((from >>> 16) & 255) + (((to >>> 16) & 255) - ((from >>> 16) & 255)) * u);
+        int g = (int) Math.round(((from >>> 8) & 255) + (((to >>> 8) & 255) - ((from >>> 8) & 255)) * u);
+        int b = (int) Math.round((from & 255) + ((to & 255) - (from & 255)) * u);
+        return r << 16 | g << 8 | b;
     }
 
     private static void paintBox(VertexConsumer out, Matrix4f pose, Vector3f[] corners,
@@ -271,6 +299,9 @@ final class LobbyVehiclePreview {
         var lines = new ArrayList<>(List.of(title, "中心  " + coords(box.center), "半尺寸  " + coords(box.halfSize),
             "变换  " + box.transform, "旋转  " + box.rotation));
         if (box.angles.lengthSquared() > 0) lines.add("附加角度  " + coords(box.angles));
+        if (Double.isFinite(box.damageRate)) {
+            lines.add(String.format(Locale.ROOT, "伤害倍率  %.2f", box.damageRate));
+        }
         int lineHeight = font.lineHeight + 2;
         int count = Math.min(lines.size(), Math.max(0, (h - 26) / lineHeight));
         if (count == 0) return;
@@ -289,6 +320,9 @@ final class LobbyVehiclePreview {
     private static List<CollisionBox> readBoxes(JsonObject data, Entity entity) {
         if (data == null || !data.has("OBB") || !data.get("OBB").isJsonArray()) return List.of();
         var values = data.getAsJsonArray("OBB");
+        // SBW does not model DamageRate, so the server attaches the raw values by index.
+        var rates = data.has("_damageRates") && data.get("_damageRates").isJsonArray()
+            ? data.getAsJsonArray("_damageRates") : null;
         var boxes = new ArrayList<CollisionBox>();
         var transforms = new HashMap<String, Matrix4d>();
         var rotations = new HashMap<String, Quaterniond>();
@@ -324,10 +358,23 @@ final class LobbyVehiclePreview {
                 }
             }
             if (corners == null) continue;
+            double damageRate = number(value, "DamageRate");
+            if (!Double.isFinite(damageRate) && rates != null && rates.size() > i && rates.get(i).isJsonPrimitive()) {
+                damageRate = rates.get(i).getAsDouble();
+            }
             boxes.add(new CollisionBox(i, field(value, "Part", "Body"), transformKey, rotationKey,
-                center, half, angles, corners));
+                center, half, angles, corners, damageRate));
         }
         return boxes;
+    }
+
+    private static double number(JsonObject value, String key) {
+        if (!value.has(key) || !value.get(key).isJsonPrimitive()) return Double.NaN;
+        try {
+            return value.get(key).getAsDouble();
+        } catch (NumberFormatException | UnsupportedOperationException ignored) {
+            return Double.NaN;
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -418,7 +465,8 @@ final class LobbyVehiclePreview {
     }
 
     private record CollisionBox(int index, String part, String transform, String rotation,
-                                Vector3d center, Vector3d halfSize, Vector3d angles, Vector3f[] corners) {}
+                                Vector3d center, Vector3d halfSize, Vector3d angles, Vector3f[] corners,
+                                double damageRate) {}
 
     private record ProjectedBox(CollisionBox box, Vector3f[] corners) {}
 

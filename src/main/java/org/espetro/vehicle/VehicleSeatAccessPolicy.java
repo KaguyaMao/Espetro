@@ -146,19 +146,19 @@ public final class VehicleSeatAccessPolicy {
                 // 所以先按“这辆车真实的实体类型”匹配槽位，再用槽位自己的要求。
                 String entityId = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE
                     .getKey(vehicle.getType()).toString();
-                for (VehicleConfig.VehicleSlotConfig slot : config.slots) {
-                    if (slot != null && entityId.equals(slot.entityTypeStr)
-                        && slot.vehicleCrewSeats != null) {
-                        return Math.max(0, slot.vehicleCrewSeats);
-                    }
-                }
-                // 仅以编制 JSON 声明的 vehicle_crew_seats 为准；未声明（null）即无需载具组员装备。
-                if (config.vehicleCrewSeats != null) {
-                    return Math.max(0, config.vehicleCrewSeats);
-                }
+                return configuredCrewSeats(config, entityId);
             }
         }
         return 0;
+    }
+
+    static int configuredCrewSeats(VehicleConfig.VehicleTypeConfig config, String entityId) {
+        for (VehicleConfig.VehicleSlotConfig slot : config.slots) {
+            if (slot != null && entityId.equals(slot.entityTypeStr) && slot.vehicleCrewSeats != null) {
+                return Math.max(0, slot.vehicleCrewSeats);
+            }
+        }
+        return config.vehicleCrewSeats == null ? 0 : Math.max(0, config.vehicleCrewSeats);
     }
 
     private static boolean isRestrictionActive(ServerPlayer player) {

@@ -1,5 +1,6 @@
 package org.espetro.client.gui;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
@@ -23,9 +24,15 @@ final class LobbyUi {
         g.fill(EDGE, EDGE, width - EDGE, BODY - 4, UiTheme.GLASS_PANEL_SOFT);
         g.hLine(EDGE, width - EDGE - 1, BODY - 5, UiTheme.HAIRLINE);
         int logoW = 55;
-        // Blit at native size: the asset is pre-baked to 55x22 with a cleaned alpha edge, so no
-        // filtering downscale (which smeared the thin strokes into a second ghost outline).
-        g.blit(LOGO, width - EDGE - logoW - 5, 5, 0, 0, logoW, 22, logoW, 22);
+        // GUI fills may tear down blending. Plain blit uses the current blend state.
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        try {
+            // Sample the complete texture at a fixed GUI size, regardless of its pixel density.
+            g.blit(LOGO, width - EDGE - logoW - 5, 5, logoW, 22, 0f, 0f, 1, 1, 1, 1);
+        } finally {
+            RenderSystem.disableBlend();
+        }
         int left = back ? 51 : EDGE + PAD;
         if (back) g.vLine(45, 9, 21, UiTheme.HAIRLINE);
         title(g, title, left, 11, width - left - logoW - 12);
@@ -129,6 +136,7 @@ final class LobbyUi {
     }
 
     private static final class Row extends GuiElement {
+        private final EspetroAuiWidgets.ControlMotion motion = new EspetroAuiWidgets.ControlMotion();
         private final String name, description, trailing, map;
         private final boolean selected;
         private final Runnable action;
@@ -160,8 +168,8 @@ final class LobbyUi {
         @Override public void draw(GuiGraphics g, int rx, int ry, int sw, int sh, int mx, int my, float dt) {
             int x = rx + getX(), y = ry + getY(), right = x + getWidth(), h = getHeight();
             if (h < 1 || right <= x) return;
-            boolean hover = action != null && mx >= x && mx < right && my >= y && my < y + h;
-            int color = selected ? UiTheme.CONTROL_SELECTED : hover ? UiTheme.CONTROL_HOVER : UiTheme.CONTROL_NORMAL;
+            motion.update(hasFocus(), selected, action != null);
+            int color = motion.selectedFirst(UiTheme.CONTROL_NORMAL, UiTheme.CONTROL_HOVER, UiTheme.CONTROL_SELECTED);
             g.fill(x, y, right, y + h, color);
             if (selected) g.fill(x, y, x + 2, y + h, UiTheme.ACCENT);
             int textX = x + PAD;

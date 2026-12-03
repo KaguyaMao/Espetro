@@ -28,15 +28,16 @@ class VehicleSeatAccessPolicyTest {
     }
 
     @Test
-    void missingFieldKeepsLegacyVehicleTypeDefaults() {
-        assertEquals(3, VehicleSeatAccessPolicy.legacyVehicleCrewSeatCount(
-            SbwVehicleSeatResolver.Kind.TANK));
-        assertEquals(2, VehicleSeatAccessPolicy.legacyVehicleCrewSeatCount(
-            SbwVehicleSeatResolver.Kind.IFV));
-        assertEquals(1, VehicleSeatAccessPolicy.legacyVehicleCrewSeatCount(
-            SbwVehicleSeatResolver.Kind.HELICOPTER));
-        assertEquals(0, VehicleSeatAccessPolicy.legacyVehicleCrewSeatCount(
-            SbwVehicleSeatResolver.Kind.OTHER));
+    void slotOverridesTypeAndUnconfiguredVehiclesHaveNoRestrictedSeats() {
+        var config = new VehicleConfig.VehicleTypeConfig(1, 5);
+        assertEquals(0, VehicleSeatAccessPolicy.configuredCrewSeats(config, "example:apc"));
+        config.vehicleCrewSeats = 2;
+        var slot = new VehicleConfig.VehicleSlotConfig();
+        slot.entityTypeStr = "example:apc";
+        slot.vehicleCrewSeats = 0;
+        config.slots.add(slot);
+        assertEquals(0, VehicleSeatAccessPolicy.configuredCrewSeats(config, "example:apc"));
+        assertEquals(2, VehicleSeatAccessPolicy.configuredCrewSeats(config, "example:ifv"));
     }
 
     @Test

@@ -90,7 +90,7 @@ public abstract class AuiScreen extends Screen {
         foregroundOpacity.snap(1f);
     }
 
-    private void beginFadeIn() {
+    protected final void beginFadeIn() {
         fadeStarted = true;
         fadeOutClosing = false;
         foregroundOpacity.snap(0f);
@@ -165,12 +165,17 @@ public abstract class AuiScreen extends Screen {
      * 按真实时间逐帧取样，避免 20Hz 的顿感。
      */
     public final double currentSlideOffset() {
-        if (!slideFromBottom) return 0.0D;
+        if (!slideFromBottom) return Math.round(fadeSlideDistance() * currentFadeAlpha());
         double span = this.height + 12.0D;
         if (slideStartMs <= 0L) return slideOutPending ? span : 0.0D;
         double t = Math.min(1.0D, (System.currentTimeMillis() - slideStartMs) / (double) SLIDE_MS);
         double e = easeOutCubic(t);
         return slideOutPending ? span * e : span * (1.0D - e);
+    }
+
+    /** Optional short movement synchronized with foreground opacity, in GUI pixels. */
+    protected int fadeSlideDistance() {
+        return 0;
     }
 
     private static double easeOutCubic(double t) {
@@ -322,20 +327,22 @@ public abstract class AuiScreen extends Screen {
             }
             // Glass stays behind the content; menu geometry retains its slide animation.
             graphics.pose().pushPose();
-            graphics.pose().translate(0.0D, currentSlideOffset(), 0.0D);
+            double slide = currentSlideOffset();
+            graphics.pose().translate(0.0D, slide, 0.0D);
+            int localMouseY = fadeSlideDistance() == 0 ? mouseY : mouseY - (int) slide;
             try {
-                renderBeforeMenu(graphics, mouseX, mouseY, partialTick);
+                renderBeforeMenu(graphics, mouseX, localMouseY, partialTick);
                 UiForegroundLayer.draw(graphics, this.width, this.height,
                     1f - currentFadeAlpha(), () -> {
                     if (root != null) {
-                        root.updateFocusState(0, 0, mouseX, mouseY);
-                        root.draw(graphics, 0, 0, this.width, this.height, mouseX, mouseY, partialTick);
+                        root.updateFocusState(0, 0, mouseX, localMouseY);
+                        root.draw(graphics, 0, 0, this.width, this.height, mouseX, localMouseY, partialTick);
                         var tooltip = root.getTooltipLines();
                         if (tooltip != null && !tooltip.isEmpty()) {
-                            graphics.renderComponentTooltip(this.font, tooltip, mouseX, mouseY);
+                            graphics.renderComponentTooltip(this.font, tooltip, mouseX, localMouseY);
                         }
                     }
-                    renderAfterMenu(graphics, mouseX, mouseY, partialTick);
+                    renderAfterMenu(graphics, mouseX, localMouseY, partialTick);
                 });
             } finally {
                 graphics.pose().popPose();

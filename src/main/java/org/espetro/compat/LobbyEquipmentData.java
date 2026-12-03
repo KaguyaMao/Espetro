@@ -97,18 +97,99 @@ public final class LobbyEquipmentData {
             var strategy = Class.forName("kotlinx.serialization.SerializationStrategy");
             String text = (String) codec.getClass().getMethod("encodeToString", strategy, Object.class)
                 .invoke(codec, serializer, data);
-            return vehicleView(JsonParser.parseString(text).getAsJsonObject());
+            var view = vehicleView(JsonParser.parseString(text).getAsJsonObject());
+            attachDamageRates(view, id);
+            return view;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return null;
         }
     }
 
+    /**
+     * SBW drops {@code DamageRate} while deserialising the OBB list, so the lobby reads the raw data
+     * file as well and re-attaches the values by index (it is what the authoring files document).
+     */
+    private static void attachDamageRates(JsonObject view, String id) {
+        var boxes = view.getAsJsonArray("OBB");
+        if (boxes == null || boxes.isEmpty()) return;
+        var source = rawVehicle(id);
+        if (source == null || !source.has("OBB") || !source.get("OBB").isJsonArray()) return;
+        var raw = source.getAsJsonArray("OBB");
+        var rates = new com.google.gson.JsonArray();
+        for (int i = 0; i < boxes.size(); i++) {
+            JsonObject entry = i < raw.size() && raw.get(i).isJsonObject() ? raw.get(i).getAsJsonObject() : null;
+            if (entry != null && entry.has("DamageRate") && entry.get("DamageRate").isJsonPrimitive()) {
+                rates.add(entry.get("DamageRate").getAsDouble());
+            } else {
+                rates.add(com.google.gson.JsonNull.INSTANCE);
+            }
+        }
+        view.add("_damageRates", rates);
+    }
+
+    private static JsonObject rawVehicle(String id) {
+        var location = ResourceLocation.tryParse(id);
+        if (location == null) return null;
+        var server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+        if (server == null) return null;
+        String path = location.getPath();
+        for (String folder : new String[] {"sbw/vehicles/", "sbw/vehicles/multicrew/", "sbw/vehicles/single_crew/",
+            "sbw/vehicles/unchanged/", "sbw/vehicles/helicopter/"}) {
+            var resource = server.getResourceManager().getResource(
+                ResourceLocation.fromNamespaceAndPath(location.getNamespace(), folder + path + ".json"));
+            if (resource.isEmpty()) continue;
+            try (var in = resource.get().open()) {
+                var text = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                return JsonParser.parseString(text).getAsJsonObject();
+            } catch (Exception | LinkageError ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     public static JsonObject vehicleView(JsonObject raw) {
         var view = sanitize(raw).getAsJsonObject();
-        if (raw.has("VehicleIcon") && raw.get("VehicleIcon").isJsonPrimitive()) {
-            view.addProperty("_previewIcon", raw.get("VehicleIcon").getAsString());
+        if (raw.has("VehicleIcon") && raw.get("VehicleIcon").isJsonPrimitive()) {            view.addProperty("_previewIcon", raw.get("VehicleIcon").getAsString());
+        }
+        if (raw.has("Weapons") && raw.get("Weapons").isJsonObject()) {
+            view.add("_weaponNames", weaponNames(raw.getAsJsonObject("Weapons")));
         }
         return view;
+    }
+
+    /**
+     * Keeps the translation keys that {@link #sanitize} would flatten: weapon and ammunition names are
+     * translation keys in the vehicle data, so the lobby needs them verbatim to localise the labels.
+     */
+    private static JsonObject weaponNames(JsonObject weapons) {
+        var names = new JsonObject();
+        for (var entry : weapons.entrySet()) {
+            if (!entry.getValue().isJsonObject()) continue;
+            var definition = entry.getValue().getAsJsonObject();
+            var block = new JsonObject();
+            if (definition.has("Name") && definition.get("Name").isJsonPrimitive()) {
+                block.addProperty("name", definition.get("Name").getAsString());
+            }
+            if (definition.has("AmmoType") && definition.get("AmmoType").isJsonArray()) {
+                var list = new com.google.gson.JsonArray();
+                for (var ammo : definition.getAsJsonArray("AmmoType")) {
+                    String name = null;
+                    if (ammo.isJsonObject() && ammo.getAsJsonObject().has("Override")
+                        && ammo.getAsJsonObject().get("Override").isJsonObject()) {
+                        var override = ammo.getAsJsonObject().getAsJsonObject("Override");
+                        if (override.has("Name") && override.get("Name").isJsonPrimitive()) {
+                            name = override.get("Name").getAsString();
+                        }
+                    }
+                    list.add(name == null ? com.google.gson.JsonNull.INSTANCE
+                        : new com.google.gson.JsonPrimitive(name));
+                }
+                block.add("ammo", list);
+            }
+            names.add(entry.getKey(), block);
+        }
+        return names;
     }
 
     private static Object commonAssets() throws ReflectiveOperationException {

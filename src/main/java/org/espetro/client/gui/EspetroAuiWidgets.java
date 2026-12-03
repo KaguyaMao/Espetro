@@ -343,7 +343,7 @@ final class EspetroAuiWidgets {
     // ------------------------------------------------------------------
 
     /** Interpolate state weights so colors always come from the current palette. */
-    private static final class ControlMotion {
+    static final class ControlMotion {
         private final UiMotion.Value hover = new UiMotion.Value(0f);
         private final UiMotion.Value selection = new UiMotion.Value(0f);
         private long themeRevision = UiTheme.revision();

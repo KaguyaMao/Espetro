@@ -53,7 +53,7 @@ final class LobbyGunPreview {
     }
 
     /** Returns false when the client cannot display this gun, allowing a flat-icon fallback. */
-    boolean render(GuiGraphics gui, String gunId, ItemStack stack, int x, int y, int w, int h) {
+    boolean render(GuiGraphics gui, String gunId, ItemStack stack, int x, int y, int w, int h, float shiftX) {
         if (w < 20 || h < 20 || gunId == null) return false;
         ResourceLocation id = ResourceLocation.tryParse(gunId);
         TaczApi api = TaczApi.INSTANCE;
@@ -94,7 +94,7 @@ final class LobbyGunPreview {
 
         float scale = Math.min((w - 12) / modelSpan, (h - 10) / 1.55f) * zoom;
         try {
-            draw(gui, preview, x, y, w, h, scale);
+            draw(gui, preview, x, y, w, h, scale, shiftX);
             return true;
         } catch (RuntimeException | LinkageError failure) {
             failedModel = model;
@@ -104,7 +104,7 @@ final class LobbyGunPreview {
         }
     }
 
-    private void draw(GuiGraphics gui, ItemStack stack, int x, int y, int w, int h, float scale) {
+    private void draw(GuiGraphics gui, ItemStack stack, int x, int y, int w, int h, float scale, float shiftX) {
         var client = Minecraft.getInstance();
         gui.flush();
         gui.enableScissor(x, y, x + w, y + h);
@@ -113,7 +113,7 @@ final class LobbyGunPreview {
         try {
             view.mulPoseMatrix(gui.pose().last().pose());
             float depth = Math.min(4000, Math.max(w, h) * 1.4f + 80);
-            view.translate(x + w * .5f, y + h * .5f, depth);
+            view.translate(x + w * .5f + shiftX, y + h * .5f, depth);
             view.last().pose().scale(scale, -scale, scale);
             view.mulPose(Axis.XP.rotationDegrees(pitch));
             view.mulPose(Axis.YP.rotationDegrees(yaw));

@@ -98,6 +98,7 @@ public final class LobbyScreen extends EspetroMenuScreen {
     private PreviewRect statsArea = PreviewRect.EMPTY;
     private PreviewRect statsToggle = PreviewRect.EMPTY;
     private PreviewRect boxesToggle = PreviewRect.EMPTY;
+    private PreviewRect collisionToggle = PreviewRect.EMPTY;
     private ResourceLocation gunIcon;
     private int weaponVariantOffset;
     private int variantOffset;
@@ -126,7 +127,22 @@ public final class LobbyScreen extends EspetroMenuScreen {
         } else NetworkManager.NET.sendToServer(request);
     }
 
+    @Override
+    protected int fadeSlideDistance() {
+        return 10;
+    }
+
+    // The formation list resolves factions -> kits -> kit through server replies in one pane.
+    private static String navigationPane(String page) {
+        return switch (page) {
+            case "factions", "kits", "kit" -> "formation";
+            default -> page;
+        };
+    }
+
     private void open(String section, String id) {
+        if (isFadingOut()) return;
+        if (!navigationPane(section).equals(navigationPane(page))) beginFadeIn();
         draggingModel = false;
         vehiclePreview.endDrag();
         page = section;
@@ -242,7 +258,7 @@ public final class LobbyScreen extends EspetroMenuScreen {
             default -> Math.max(98, width * 28 / 100);
         };
         cardTop = LobbyUi.BODY;
-        modelArea = statsArea = statsToggle = boxesToggle = PreviewRect.EMPTY;
+        modelArea = statsArea = statsToggle = boxesToggle = collisionToggle = PreviewRect.EMPTY;
         matrixWidth = 0;
         variantWidth = 0;
         boolean hasSearch = List.of("factions", "kits", "kit", "vehicles", "weapon", "vehicle", "maps", "archive").contains(page);
@@ -282,7 +298,7 @@ public final class LobbyScreen extends EspetroMenuScreen {
         root.addChild(LobbyUi.row(x, cardTop + 15 + h * 3, w, h, "组队匹配", "创建、加入或邀请队友", "›", false,
             () -> {
                 if (!preview) NetworkManager.requestPartyList();
-                minecraft.setScreen(new PartyScreen(this, preview));
+                openWithFade(new PartyScreen(this, preview), this);
             }));
     }
 
@@ -745,6 +761,13 @@ public final class LobbyScreen extends EspetroMenuScreen {
                     vehiclePreview.boxes = !vehiclePreview.boxes;
                     rebuildMenuRoot();
                 });
+            collisionToggle = new PreviewRect(boxesToggle.x - w - 4, boxesToggle.y, w, 15);
+            tab(root, collisionToggle.x, collisionToggle.y, w,
+                vehiclePreview.collisions ? "碰撞体  开" : "碰撞体  关",
+                vehiclePreview.collisions, () -> {
+                    vehiclePreview.collisions = !vehiclePreview.collisions;
+                    rebuildMenuRoot();
+                });
         }
         if (!compact) return;
         boolean visible = vehicle ? showVehicleStats : showWeaponStats;
@@ -760,8 +783,10 @@ public final class LobbyScreen extends EspetroMenuScreen {
         if (vehicle) {
             String deployment = vehicles.stream().filter(row -> row.key().equals(equipmentSelection))
                 .map(LobbyQueryPacket.Row::subtitle).findFirst().orElse("");
-            rows = LobbyVehicleSummary.rows(data, deployment).stream()
-                .map(row -> new Parameter(row.label(), row.value())).toList();
+            var combined = new java.util.ArrayList<Parameter>();
+            LobbyVehicleSummary.rows(data, deployment).forEach(row -> combined.add(new Parameter(row.label(), row.value())));
+            combined.addAll(vehicleWeaponRows(data));
+            rows = combined;
         } else {
             rows = compactGunRows(data);
         }
@@ -803,6 +828,115 @@ public final class LobbyScreen extends EspetroMenuScreen {
             new Parameter("瞄准射击精度", statNumber(data.getAsJsonObject("inaccuracy"), "aim", "°")),
             new Parameter("重量", statNumber(data, "weight", "")),
             new Parameter("射击模式", fireModeText(data.get("fire_mode"))));
+    }
+
+    /** Every weapon mounted on the hull, grouped by the seat that controls it. */
+    private static List<Parameter> vehicleWeaponRows(JsonObject data) {
+        var rows = new java.util.ArrayList<Parameter>();
+        var seats = data.getAsJsonArray("Seats");
+        var weapons = data.getAsJsonObject("Weapons");
+        if (seats == null || weapons == null) return rows;
+        var names = data.getAsJsonObject("_weaponNames");
+        int turret = wholeNumber(data, "TurretControllerIndex", -1);
+        int station = wholeNumber(data, "PassengerWeaponStationControllerIndex", -1);
+        for (int i = 0; i < seats.size(); i++) {
+            if (!seats.get(i).isJsonObject()) continue;
+            var mounted = seats.get(i).getAsJsonObject().getAsJsonArray("Weapons");
+            if (mounted == null || mounted.isEmpty()) continue;
+            String role = i == turret ? "炮手" : i == station ? "车长" : "乘员 " + (i + 1);
+            rows.add(new Parameter(role + " · " + (i + 1) + " 号位", ""));
+            for (var entry : mounted) {
+                if (!entry.isJsonPrimitive()) continue;
+                String key = entry.getAsString();
+                var definition = weapons.getAsJsonObject(key);
+                if (definition == null || !definition.isJsonObject()) continue;
+                weaponRows(rows, key, definition, names == null ? null : names.getAsJsonObject(key));
+            }
+        }
+        return rows;
+    }
+
+    private static void weaponRows(List<Parameter> rows, String key, JsonObject definition, JsonObject names) {
+        String label = names != null && names.has("name") ? weaponLabel(names.get("name").getAsString()) : weaponLabel(key);
+        rows.add(new Parameter("▍ " + label, ""));
+        double reload = number(definition, "EmptyReloadTime", 0) / 20.0;
+        if (reload > 0) rows.add(new Parameter("　装填时间", plain(reload, 1) + " 秒"));
+        double rpm = number(definition, "RPM", 0);
+        if (rpm > 0) rows.add(new Parameter("　射速", plain(rpm, 0) + " 发/分"));
+        double magazine = number(definition, "Magazine", 0);
+        if (magazine > 1) rows.add(new Parameter("　弹匣容量", plain(magazine, 0)));
+        var ammo = definition.get("AmmoType");
+        if (ammo == null || !ammo.isJsonArray() || ammo.getAsJsonArray().isEmpty()) {
+            ballistics(rows, definition, null);
+            return;
+        }
+        var list = ammo.getAsJsonArray();
+        for (int i = 0; i < list.size(); i++) {
+            JsonObject override = null;
+            if (list.get(i).isJsonObject()) {
+                var element = list.get(i).getAsJsonObject();
+                if (element.has("Override") && element.get("Override").isJsonObject()) {
+                    override = element.getAsJsonObject("Override");
+                }
+            }
+            String ammoLabel = null;
+            if (names != null) {
+                var named = names.getAsJsonArray("ammo");
+                if (named != null && named.size() > i && named.get(i).isJsonPrimitive()) {
+                    ammoLabel = weaponLabel(named.get(i).getAsString());
+                }
+            }
+            rows.add(new Parameter("　▸ " + (ammoLabel == null ? label : ammoLabel), ""));
+            ballistics(rows, definition, override);
+        }
+    }
+
+    private static void ballistics(List<Parameter> rows, JsonObject definition, JsonObject override) {
+        double velocity = stat(override, definition, "Velocity");
+        if (velocity > 0) rows.add(new Parameter("　　出膛速度", plain(velocity * 20, 0) + " 米/秒"));
+        double damage = stat(override, definition, "Damage");
+        if (damage > 0) rows.add(new Parameter("　　命中伤害", plain(damage, 1)));
+        double splash = stat(override, definition, "ExplosionDamage");
+        if (splash > 0) rows.add(new Parameter("　　爆炸溅射", plain(splash, 1)));
+        double radius = stat(override, definition, "ExplosionRadius");
+        if (radius > 0) rows.add(new Parameter("　　爆炸半径", plain(radius, 1) + " 格"));
+        double spread = stat(override, definition, "Spread");
+        if (spread > 0) rows.add(new Parameter("　　扩散", plain(spread, 3)));
+    }
+
+    private static double stat(JsonObject override, JsonObject definition, String key) {
+        if (override != null && override.has(key) && override.get(key).isJsonPrimitive()
+            && override.get(key).getAsJsonPrimitive().isNumber()) {
+            return override.get(key).getAsDouble();
+        }
+        return number(definition, key, 0);
+    }
+
+    private static double number(JsonObject group, String key, double fallback) {
+        if (group == null || !group.has(key) || !group.get(key).isJsonPrimitive()) return fallback;
+        try {
+            return group.get(key).getAsDouble();
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
+    }
+
+    private static int wholeNumber(JsonObject group, String key, int fallback) {
+        return (int) Math.round(number(group, key, fallback));
+    }
+
+    private static String plain(double value, int decimals) {
+        return java.math.BigDecimal.valueOf(value)
+            .setScale(decimals, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+    }
+
+    /** Vehicle weapon and ammunition names are translation keys in the dragonrise / fcp data. */
+    private static String weaponLabel(String key) {
+        if (key == null || key.isBlank()) return "";
+        String text = Component.translatable(key).getString();
+        if (!text.equals(key)) return text;
+        int colon = key.indexOf(':');
+        return (colon >= 0 ? key.substring(colon + 1) : key).replace('_', ' ');
     }
 
     private static String statNumber(JsonObject group, String key, String unit) {
@@ -1166,6 +1300,8 @@ public final class LobbyScreen extends EspetroMenuScreen {
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
+        if (isFadingOut()) return true;
+        y -= currentSlideOffset();
         if (button == 0 && modelHit(x, y)) {
             draggingModel = true;
             if (page.equals("vehicle")) vehiclePreview.beginDrag();
@@ -1194,6 +1330,8 @@ public final class LobbyScreen extends EspetroMenuScreen {
 
     @Override
     public boolean mouseReleased(double x, double y, int button) {
+        if (isFadingOut()) return true;
+        y -= currentSlideOffset();
         if (button == 0 && draggingModel) {
             draggingModel = false;
             vehiclePreview.endDrag();
@@ -1316,14 +1454,17 @@ public final class LobbyScreen extends EspetroMenuScreen {
         if (v.w > 0 && v.h > 0) {
             gui.fill(v.x, v.y, v.x + v.w, v.y + v.h, UiTheme.SUNKEN);
             boolean pick = modelHit(mouseX, mouseY);
+            float shift = vehicleCompact && showVehicleStats ? compactModelShift(statsArea.w) : 0f;
             vehiclePreview.render(gui, font, request.key(), data, v.x, v.y, v.w, v.h,
-                pick ? mouseX : -1, pick ? mouseY : -1);
+                pick ? mouseX : -1, pick ? mouseY : -1, shift);
             finishModelDrawing(gui, v);
         }
     }
 
     @Override
     public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (isFadingOut()) return true;
+        y -= currentSlideOffset();
         if (button == 0 && draggingMap) {
             mapPanX += dx;
             mapPanY += dy;
@@ -1344,6 +1485,8 @@ public final class LobbyScreen extends EspetroMenuScreen {
 
     @Override
     public boolean mouseScrolled(double x, double y, double amount) {
+        if (isFadingOut()) return true;
+        y -= currentSlideOffset();
         if (modelHit(x, y)) {
             if (page.equals("vehicle")) vehiclePreview.zoom(amount);
             else gunPreview.zoom(amount);
@@ -1402,7 +1545,12 @@ public final class LobbyScreen extends EspetroMenuScreen {
 
     private boolean modelHit(double x, double y) {
         return modelArea.contains(x, y) && !statsArea.contains(x, y)
-            && !statsToggle.contains(x, y) && !boxesToggle.contains(x, y);
+            && !statsToggle.contains(x, y) && !boxesToggle.contains(x, y) && !collisionToggle.contains(x, y);
+    }
+
+    /** In compact mode the data panel floats over the right edge of the viewport, so nudge the model left. */
+    private static float compactModelShift(int panelWidth) {
+        return panelWidth <= 0 ? 0f : -Math.min(96f, Math.max(24f, panelWidth * .42f));
     }
 
     /** Leave the rendered colour intact but let ordinary 2D controls paint above near model geometry. */
@@ -1481,7 +1629,8 @@ public final class LobbyScreen extends EspetroMenuScreen {
         var v = modelArea;
         if (data == null || v.w <= 0 || v.h <= 0) return;
         gui.fill(v.x, v.y, v.x + v.w, v.y + v.h, UiTheme.SUNKEN);
-        boolean rendered = gunPreview.render(gui, request.key(), currentGunStack(), v.x, v.y, v.w, v.h);
+        float shift = weaponCompact && showWeaponStats ? compactModelShift(statsArea.w) : 0f;
+        boolean rendered = gunPreview.render(gui, request.key(), currentGunStack(), v.x, v.y, v.w, v.h, shift);
         finishModelDrawing(gui, v);
         if (!rendered) drawGunFallback(gui, v);
         String hint = rendered ? "左键拖动旋转 · 滚轮缩放" : "3D 模型不可用";
@@ -1811,7 +1960,6 @@ public final class LobbyScreen extends EspetroMenuScreen {
 
     @Override
     public void onClose() {
-        if (preview) minecraft.setScreen(previewParent);
-        else super.onClose();
+        if (!isFadingOut()) openWithFade(preview ? previewParent : null, this);
     }
 }
