@@ -74,19 +74,101 @@ public final class SpawnPointsSnapshot {
         return new SpawnPointsSnapshot(attack, defend, true, null);
     }
 
+    /**
+     * 解析点位预设中的可选主基地覆盖（用于火力侦察 / SEED 模式）。
+     * <p>按优先级查找顶层 {@code seedSpawnPoints} / {@code seed_spawn_points} /
+     * {@code seed.spawnPoints} / {@code spawnPoints} / {@code spawn_points} /
+     * {@code mainBases} / {@code main_bases}。只配置单侧时，另一侧回退到地图默认的
+     * {@code fallback}；两侧都未配置时返回 {@code null}。</p>
+     */
+    public static SpawnPointsSnapshot parseOptionalOverride(JsonObject presetRoot, SpawnPointsSnapshot fallback) {
+        if (presetRoot == null) {
+            return null;
+        }
+        JsonObject container = findOverrideContainer(presetRoot);
+        if (container == null) {
+            return null;
+        }
+        List<Point> attack = parseTeamWithAliases(container, "ATTACK",
+            "ATTACK", "attack", "teamA", "TEAM_A", "A");
+        List<Point> defend = parseTeamWithAliases(container, "DEFEND",
+            "DEFEND", "defend", "teamB", "TEAM_B", "B");
+        if (attack.isEmpty() && defend.isEmpty()) {
+            return null;
+        }
+        List<Point> mergedAttack = !attack.isEmpty() ? attack
+            : (fallback != null ? fallback.attackPoints : List.of());
+        List<Point> mergedDefend = !defend.isEmpty() ? defend
+            : (fallback != null ? fallback.defendPoints : List.of());
+        if (mergedAttack.isEmpty() || mergedDefend.isEmpty()) {
+            return null;
+        }
+        return new SpawnPointsSnapshot(mergedAttack, mergedDefend, true, null);
+    }
+
+    private static JsonObject findOverrideContainer(JsonObject root) {
+        for (String key : List.of("seedSpawnPoints", "seed_spawn_points")) {
+            if (root.has(key) && root.get(key).isJsonObject()) {
+                return root.getAsJsonObject(key);
+            }
+        }
+        if (root.has("seed") && root.get("seed").isJsonObject()) {
+            JsonObject seedObj = root.getAsJsonObject("seed");
+            for (String key : List.of("spawnPoints", "spawn_points", "mainBases", "main_bases")) {
+                if (seedObj.has(key) && seedObj.get(key).isJsonObject()) {
+                    return seedObj.getAsJsonObject(key);
+                }
+            }
+        }
+        for (String key : List.of("spawnPoints", "spawn_points", "mainBases", "main_bases")) {
+            if (root.has(key) && root.get(key).isJsonObject()) {
+                return root.getAsJsonObject(key);
+            }
+        }
+        return null;
+    }
+
+    private static List<Point> parseTeamWithAliases(JsonObject parent, String canonicalTeam, String... keys) {
+        for (String key : keys) {
+            if (parent.has(key)) {
+                List<Point> parsed = parseTeamElement(parent.get(key), canonicalTeam);
+                if (!parsed.isEmpty()) {
+                    return parsed;
+                }
+            }
+        }
+        return List.of();
+    }
+
     private static List<Point> parseTeam(JsonObject parent, String team) {
-        List<Point> out = new ArrayList<>();
         if (!parent.has(team)) {
+            return new ArrayList<>();
+        }
+        return parseTeamElement(parent.get(team), team);
+    }
+
+    private static List<Point> parseTeamElement(JsonElement element, String team) {
+        List<Point> out = new ArrayList<>();
+        if (element == null || element.isJsonNull()) {
             return out;
         }
-        JsonElement element = parent.get(team);
         if (element.isJsonArray()) {
             JsonArray array = element.getAsJsonArray();
-            for (JsonElement entry : array) {
-                if (!entry.isJsonObject()) {
-                    continue;
+            // 兼容 [x, y, z] 简写单点
+            if (array.size() == 3 && isNumber(array.get(0)) && isNumber(array.get(1)) && isNumber(array.get(2))) {
+                Point point = parseArrayPoint(array, team, 0);
+                if (point != null) {
+                    out.add(point);
                 }
-                Point point = parsePoint(entry.getAsJsonObject(), team, out.size());
+                return out;
+            }
+            for (JsonElement entry : array) {
+                Point point = null;
+                if (entry.isJsonObject()) {
+                    point = parsePoint(entry.getAsJsonObject(), team, out.size());
+                } else if (entry.isJsonArray()) {
+                    point = parseArrayPoint(entry.getAsJsonArray(), team, out.size());
+                }
                 if (point != null) {
                     out.add(point);
                 }
@@ -101,6 +183,28 @@ public final class SpawnPointsSnapshot {
             }
         }
         return out;
+    }
+
+    private static boolean isNumber(JsonElement element) {
+        return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber();
+    }
+
+    private static Point parseArrayPoint(JsonArray array, String team, int index) {
+        if (array.size() != 3 || !isNumber(array.get(0)) || !isNumber(array.get(1)) || !isNumber(array.get(2))) {
+            return null;
+        }
+        try {
+            double x = array.get(0).getAsDouble();
+            double y = array.get(1).getAsDouble();
+            double z = array.get(2).getAsDouble();
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+                return null;
+            }
+            float defaultYaw = "ATTACK".equals(team) ? 0f : 180f;
+            return new Point(x, y, z, defaultYaw, "主基地 #" + (index + 1));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static Point parsePoint(JsonObject p, String team, int index) {

@@ -24,7 +24,35 @@ public final class TeamDisplayNames {
     }
 
     public static boolean isSymmetricMode(String objectiveMode) {
-        return objectiveMode != null && "RAAS".equalsIgnoreCase(objectiveMode.trim());
+        if (objectiveMode == null) {
+            return false;
+        }
+        String normalized = objectiveMode.trim();
+        return "RAAS".equalsIgnoreCase(normalized) || "SEED".equalsIgnoreCase(normalized);
+    }
+
+    public static boolean isSeedMode() {
+        return isSeedMode(resolveObjectiveMode());
+    }
+
+    public static boolean isSeedMode(String objectiveMode) {
+        return objectiveMode != null && "SEED".equalsIgnoreCase(objectiveMode.trim());
+    }
+
+    /** 当前模式是否禁用全部载具与车辆（火力侦察 / SEED）。 */
+    public static boolean isVehicleDisabled() {
+        return isSeedMode();
+    }
+
+    public static boolean isVehicleDisabled(String objectiveMode) {
+        return isSeedMode(objectiveMode);
+    }
+
+    public static String modeDisplayName(String objectiveMode) {
+        if (isSeedMode(objectiveMode)) {
+            return "火力侦察 (SEED)";
+        }
+        return objectiveMode == null || objectiveMode.isBlank() ? "AAS" : objectiveMode.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     public static String displayName(String team) {

@@ -39,6 +39,7 @@ public final class BattlefieldContext {
             // Apply first so a malformed runtime bridge can never expose a
             // half-activated battlefield through the public context.
             GameConfigBridge.apply(roundConfig);
+            setResolvedObjective("", "");
             ACTIVE.set(roundConfig);
             SESSION_ID.incrementAndGet();
             Espetro.LOGGER.info("激活战场配置: {} ({})，目标模式={}，路线={}",
@@ -75,10 +76,12 @@ public final class BattlefieldContext {
                 previous.esPoints != null ? previous.esPoints.backgroundWidth : 0,
                 previous.esPoints != null ? previous.esPoints.backgroundHeight : 0,
                 previous.esPoints != null ? previous.esPoints.objectiveMode : "",
+                previous.esPoints != null ? previous.esPoints.objectivePreset : "",
                 previous.esPoints != null ? previous.esPoints.objectiveLane : "",
                 previous.esPoints != null ? previous.esPoints.objectiveSeed : 0L
             );
             MinecraftForge.EVENT_BUS.post(new BattlefieldLifecycleEvent.Cleared(snapshot));
+            org.espetro.protection.MainBaseRestrictedZone.reset();
             resolvedObjectiveMode = "";
             resolvedObjectiveLane = "";
             Espetro.LOGGER.info("已清除活动战场配置");
@@ -109,7 +112,15 @@ public final class BattlefieldContext {
     }
 
     public static void setResolvedObjective(String mode, String laneId) {
-        resolvedObjectiveMode = mode == null ? "" : mode.trim();
+        String normalized = mode == null ? "" : mode.trim();
+        ActiveMapConfig config = ACTIVE.get();
+        if (config != null && config.esPoints != null
+            && org.espetro.team.TeamDisplayNames.isSeedMode(config.esPoints.objectiveMode)
+            && !org.espetro.team.TeamDisplayNames.isSeedMode(normalized)) {
+            // 火力侦察模式在 ESPoints 中复用 RAAS 推线机制，不得被覆盖降级为 RAAS
+            normalized = ESPointsMapSnapshot.MODE_SEED;
+        }
+        resolvedObjectiveMode = normalized;
         resolvedObjectiveLane = laneId == null ? "" : laneId.trim();
     }
 

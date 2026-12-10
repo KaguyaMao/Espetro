@@ -446,6 +446,14 @@ public class FactionDataLoader {
             Espetro.LOGGER.warn("[编制兼容] {} → 失败: factions 中未找到", factionId);
             return false;
         }
+        // 火力侦察（SEED）模式禁用全部载具，不检查 VehSpawn.json 兼容性
+        if (map.esPoints != null && TeamDisplayNames.isVehicleDisabled(map.esPoints.objectiveMode)) {
+            if (getClassesForFaction(factionId).length == 0) {
+                Espetro.LOGGER.warn("[编制兼容] {} → 失败: SEED 模式下编制无可用职业", factionId);
+                return false;
+            }
+            return true;
+        }
         List<String> declared = factionVehicleTypes.get(factionId);
         if (declared == null) {
             Espetro.LOGGER.warn("[编制兼容] {} → 失败: factionVehicleTypes 中无此编制", factionId);

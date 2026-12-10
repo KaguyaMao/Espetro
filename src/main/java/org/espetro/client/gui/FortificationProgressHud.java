@@ -33,6 +33,10 @@ public final class FortificationProgressHud {
         private static final int PANEL_HEIGHT = 18;
         private static final int BAR_HEIGHT = 4;
 
+        private State lastSnapshot;
+        private int textRevision;
+        private String text;
+
         private ProgressElement() {
             super(8, 34, PANEL_WIDTH, PANEL_HEIGHT);
         }
@@ -52,9 +56,13 @@ public final class FortificationProgressHud {
             float ratio = snapshot.required <= 0 ? 0f
                 : Math.min(1f, snapshot.progress / (float) snapshot.required);
             int accent = snapshot.building ? UiTheme.WARNING : UiTheme.NEGATIVE;
-            int percent = Mth.clamp((int) Math.round(100.0D * snapshot.progress / snapshot.required), 0, 100);
-            String text = snapshot.name + " " + percent + "%  " + snapshot.progress + "/" + snapshot.required;
-            if (mc.font.width(text) > PANEL_WIDTH - 12) text = snapshot.name + " " + percent + "%";
+            if (lastSnapshot != snapshot || textRevision != HudTextMetrics.revision()) {
+                int percent = Mth.clamp((int) Math.round(100.0D * snapshot.progress / snapshot.required), 0, 100);
+                text = snapshot.name + " " + percent + "%  " + snapshot.progress + "/" + snapshot.required;
+                if (mc.font.width(text) > PANEL_WIDTH - 12) text = snapshot.name + " " + percent + "%";
+                lastSnapshot = snapshot;
+                textRevision = HudTextMetrics.revision();
+            }
             UiPaint.textShadowed(graphics, text, left + 5, top + 2, UiTheme.TEXT);
 
             // 施工与拆除通过进度语义色区分。

@@ -18,7 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Global map vote (not per-team). Up to 6 candidates, 30s default, changeable votes.
+ * Global map vote (not per-team). Up to 6 maps with one candidate per supported mode, 30s default, changeable votes.
  */
 public final class MapVoteManager {
 
@@ -28,7 +28,7 @@ public final class MapVoteManager {
     private int tickCounter;
     private int timeoutSeconds = 30;
     private final List<ActiveMapConfig> candidates = new ArrayList<>();
-    private final Map<UUID, String> votes = new HashMap<>(); // player -> mapFolder
+    private final Map<UUID, String> votes = new HashMap<>(); // player -> voteId
     private ActiveMapConfig winner;
     private boolean voteStateDirty;
     private static final int VOTE_BROADCAST_INTERVAL_TICKS = 4;
@@ -63,7 +63,7 @@ public final class MapVoteManager {
     public Map<String, Integer> getTally() {
         Map<String, Integer> tally = new LinkedHashMap<>();
         for (ActiveMapConfig c : candidates) {
-            tally.put(c.mapFolder, 0);
+            tally.put(c.voteId(), 0);
         }
         for (String map : votes.values()) {
             tally.computeIfPresent(map, (k, v) -> v + 1);
@@ -100,6 +100,14 @@ public final class MapVoteManager {
             }
             return !prepared;
         });
+        pool.removeIf(map -> {
+            boolean hasVotableMode = map.esPoints != null && !map.esPoints.voteModes.isEmpty();
+            if (!hasVotableMode) {
+                Espetro.LOGGER.info("地图 {} 已从投票池排除：没有可进入投票池的模式（SEED 仅支持管理预设战局）",
+                    map.displayName);
+            }
+            return !hasVotableMode;
+        });
         FactionDataLoader formations = FactionDataProvider.getOrCreateLoader();
         pool.removeIf(map -> {
             boolean playable = formations.isMapPlayable(map);
@@ -116,7 +124,9 @@ public final class MapVoteManager {
         Collections.shuffle(pool, ThreadLocalRandom.current());
         int n = Math.min(6, pool.size());
         candidates.clear();
-        candidates.addAll(pool.subList(0, n));
+        for (ActiveMapConfig map : pool.subList(0, n)) {
+            for (String mode : map.esPoints.voteModes) candidates.add(map.withVoteMode(mode));
+        }
         votes.clear();
         winner = null;
         timeoutSeconds = ExternalConfigBootstrap.getMapVoteSeconds();
@@ -131,11 +141,11 @@ public final class MapVoteManager {
         return true;
     }
 
-    public boolean castVote(ServerPlayer player, String mapFolder) {
+    public boolean castVote(ServerPlayer player, String voteId) {
         if (!active) return false;
-        boolean ok = candidates.stream().anyMatch(c -> c.mapFolder.equals(mapFolder));
+        boolean ok = candidates.stream().anyMatch(c -> c.voteId().equals(voteId));
         if (!ok) return false;
-        votes.put(player.getUUID(), mapFolder);
+        votes.put(player.getUUID(), voteId);
         voteStateDirty = true;
         return true;
     }
@@ -163,30 +173,9 @@ public final class MapVoteManager {
         active = false;
         voteStateDirty = false;
         Map<String, Integer> tally = getTally();
-        int best = -1;
-        List<ActiveMapConfig> tied = new ArrayList<>();
-        for (ActiveMapConfig c : candidates) {
-            int v = tally.getOrDefault(c.mapFolder, 0);
-            if (v > best) {
-                best = v;
-                tied.clear();
-                tied.add(c);
-            } else if (v == best) {
-                tied.add(c);
-            }
-        }
-        if (tied.isEmpty()) {
-            winner = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
-        } else if (best <= 0) {
-            // no votes
-            winner = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
-        } else if (tied.size() == 1) {
-            winner = tied.get(0);
-        } else {
-            winner = tied.get(ThreadLocalRandom.current().nextInt(tied.size()));
-        }
+        winner = resolveWinner(candidates, tally, ThreadLocalRandom.current());
         Espetro.LOGGER.info("地图投票结束: 胜出 {} ({}), 票数统计 {}",
-            winner.displayName, winner.mapFolder, tally);
+            winner.voteLabel(), winner.mapFolder, tally);
         NetworkManager.broadcastMapVoteState(this);
         GameStateManager.getInstance().onMapVoteFinished(winner);
     }
@@ -213,27 +202,24 @@ public final class MapVoteManager {
                                                        java.util.Random random) {
         Map<String, Integer> tally = new LinkedHashMap<>();
         for (ActiveMapConfig c : candidates) {
-            tally.put(c.mapFolder, 0);
+            tally.put(c.voteId(), 0);
         }
         for (String map : votes.values()) {
             tally.computeIfPresent(map, (k, v) -> v + 1);
         }
-        int best = -1;
-        List<ActiveMapConfig> tied = new ArrayList<>();
-        for (ActiveMapConfig c : candidates) {
-            int v = tally.getOrDefault(c.mapFolder, 0);
-            if (v > best) {
-                best = v;
-                tied.clear();
-                tied.add(c);
-            } else if (v == best) {
-                tied.add(c);
-            }
-        }
-        if (tied.isEmpty() || best <= 0) {
-            return candidates.get(random.nextInt(candidates.size()));
-        }
-        if (tied.size() == 1) return tied.get(0);
-        return tied.get(random.nextInt(tied.size()));
+        return resolveWinner(candidates, tally, random);
+    }
+
+    private static ActiveMapConfig resolveWinner(List<ActiveMapConfig> candidates, Map<String, Integer> tally,
+                                                java.util.Random random) {
+        String winningId = chooseWinningVoteId(tally, random);
+        return candidates.stream().filter(candidate -> candidate.voteId().equals(winningId)).findFirst().orElseThrow();
+    }
+
+    static String chooseWinningVoteId(Map<String, Integer> tally, java.util.Random random) {
+        int highest = Collections.max(tally.values());
+        List<String> tied = tally.entrySet().stream().filter(entry -> entry.getValue() == highest)
+            .map(Map.Entry::getKey).toList();
+        return tied.size() == 1 ? tied.get(0) : tied.get(random.nextInt(tied.size()));
     }
 }

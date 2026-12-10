@@ -271,6 +271,22 @@ public class ClassSelectManager {
     }
 
     /**
+     * 直接为管理预设战局（{@code /espetro situationset}）定案双方编制，跳过编制投票与揭示阶段。
+     */
+    public void forcePresetFactions(String attackFactionId, String defendFactionId) {
+        selectingActive = false;
+        currentSelectingTeam = null;
+        selectTickCounter = 0;
+        attackFactionVotes.clear();
+        defendFactionVotes.clear();
+        finalAttackClass = attackFactionId;
+        finalDefendClass = defendFactionId;
+        Espetro.LOGGER.info("管理预设战局已指定双方编制: ATTACK={} ({}), DEFEND={} ({})",
+            attackFactionId, getClassDisplayName(attackFactionId),
+            defendFactionId, getClassDisplayName(defendFactionId));
+    }
+
+    /**
      * 直接把某一方的最终编制定案（地图指定编制时用，不发起投票）。
      */
     public void forceFaction(String team, String factionId) {
@@ -471,7 +487,9 @@ public class ClassSelectManager {
         String defendClassName = getClassDisplayName(finalDefendClass);
 
         Espetro.broadcastToAll("§6========================================");
-        Espetro.broadcastToAll("§6★ 攻方编制: §c" + attackClassName + " §7| §9守方编制: " + defendClassName + " §6★");
+        Espetro.broadcastToAll("§6★ " + TeamDisplayNames.displayName("ATTACK") + "编制: §c"
+            + attackClassName + " §7| §9" + TeamDisplayNames.displayName("DEFEND")
+            + "编制: " + defendClassName + " §6★");
         Espetro.broadcastToAll("§6========================================");
 
         // 更新每个玩家的 faction 为最终选择的编制

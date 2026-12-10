@@ -141,6 +141,12 @@ public class GameStateManager {
         return map == null || map.mapFolder == null ? "" : map.mapFolder;
     }
 
+    /** 当前地图显示名称（如「萧风谷」），用于同步给客户端战术面板标题。 */
+    public String getCurrentMapDisplayName() {
+        ActiveMapConfig map = pendingMap != null ? pendingMap : BattlefieldContext.getOrNull();
+        return map == null || map.displayName == null ? "" : map.displayName;
+    }
+
     public void setPhase(GamePhase phase) {
         if (phase != null && !phase.isLobbyLike()
             && !BattlefieldWorldManager.getInstance().isStartupReady()) {
@@ -157,6 +163,276 @@ public class GameStateManager {
             CommanderSkillManager.getInstance().armSkillCooldownsOnBattleStart();
         }
         MinecraftForge.EVENT_BUS.post(new GamePhaseChangedEvent(previous, phase));
+    }
+
+    /** 管理预设战局指令的校验与启动结果。 */
+    public record SituationSetResult(boolean success, String message) {
+        public static SituationSetResult ok(String message) {
+            return new SituationSetResult(true, message);
+        }
+
+        public static SituationSetResult fail(String message) {
+            return new SituationSetResult(false, message);
+        }
+    }
+
+    /** 已通过校验的管理预设战局方案（纯数据，便于单测验证）。 */
+    public record PreparedSituation(
+        ActiveMapConfig configuredMap,
+        org.espetro.mapconfig.SituationPresetResolver.ResolvedPreset preset,
+        String teamAFactionId,
+        String teamBFactionId
+    ) {
+    }
+
+    /**
+     * 校验并解析 {@code /espetro situationset <地图> <点位序列> <队伍A编制> <队伍B编制>} 的参数。
+     * 不依赖在线服务器或世界挂载状态，可直接用于单元测试。
+     */
+    public static PreparedSituation prepareSituation(
+        List<ActiveMapConfig> usableMaps,
+        FactionDataLoader loader,
+        String mapQuery,
+        String pointSequence,
+        String teamAFactionQuery,
+        String teamBFactionQuery
+    ) {
+        ActiveMapConfig baseMap = findUsableMap(usableMaps, mapQuery);
+        if (baseMap == null) {
+            throw new IllegalArgumentException("找不到可用地图: " + mapQuery);
+        }
+        var resolvedPreset = org.espetro.mapconfig.SituationPresetResolver.resolve(baseMap, pointSequence);
+        ActiveMapConfig configuredMap = baseMap.withSituationPreset(resolvedPreset);
+
+        String factionA = resolveFactionId(loader, teamAFactionQuery, "队伍A编制");
+        String factionB = resolveFactionId(loader, teamBFactionQuery, "队伍B编制");
+
+        if (!loader.isCompatibleWithMap(factionA, configuredMap)) {
+            throw new IllegalArgumentException(
+                "队伍A编制 " + factionA + " 与地图 " + baseMap.displayName + "（" + resolvedPreset.mode() + "）不兼容");
+        }
+        if (!loader.isCompatibleWithMap(factionB, configuredMap)) {
+            throw new IllegalArgumentException(
+                "队伍B编制 " + factionB + " 与地图 " + baseMap.displayName + "（" + resolvedPreset.mode() + "）不兼容");
+        }
+        return new PreparedSituation(configuredMap, resolvedPreset, factionA, factionB);
+    }
+
+    @javax.annotation.Nullable
+    public static ActiveMapConfig findUsableMap(List<ActiveMapConfig> maps, String query) {
+        if (maps == null || query == null || query.isBlank()) {
+            return null;
+        }
+        String trimmed = query.trim();
+        for (ActiveMapConfig map : maps) {
+            if (map != null && map.usable && trimmed.equals(map.mapFolder)) {
+                return map;
+            }
+        }
+        for (ActiveMapConfig map : maps) {
+            if (map != null && map.usable && trimmed.equals(map.displayName)) {
+                return map;
+            }
+        }
+        for (ActiveMapConfig map : maps) {
+            if (map != null && map.usable && trimmed.equalsIgnoreCase(map.mapFolder)) {
+                return map;
+            }
+        }
+        for (ActiveMapConfig map : maps) {
+            if (map != null && map.usable && trimmed.equalsIgnoreCase(map.displayName)) {
+                return map;
+            }
+        }
+        return null;
+    }
+
+    private static String resolveFactionId(FactionDataLoader loader, String query, String label) {
+        if (loader == null) {
+            throw new IllegalArgumentException("编制加载器未初始化");
+        }
+        String trimmed = query == null ? "" : query.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException(label + " 不能为空");
+        }
+        FactionDataLoader.FactionData matched = loader.getFaction(trimmed);
+        if (matched == null) {
+            for (FactionDataLoader.FactionData candidate : loader.getAllFactions()) {
+                if (candidate == null || candidate.id == null) continue;
+                if (candidate.id.equalsIgnoreCase(trimmed)) {
+                    matched = candidate;
+                    break;
+                }
+            }
+        }
+        if (matched == null) {
+            for (FactionDataLoader.FactionData candidate : loader.getAllFactions()) {
+                if (candidate == null || candidate.name == null) continue;
+                if (candidate.name.equalsIgnoreCase(trimmed)) {
+                    matched = candidate;
+                    break;
+                }
+            }
+        }
+        if (matched == null || matched.id == null) {
+            throw new IllegalArgumentException("找不到" + label + ": " + trimmed);
+        }
+        if (loader.getClassesForFaction(matched.id).length == 0) {
+            throw new IllegalArgumentException(label + " " + matched.id + " 没有可用职业");
+        }
+        return matched.id;
+    }
+
+    /**
+     * 管理员预设战局入口：{@code /espetro situationset <地图> <点位序列> <队伍A编制> <队伍B编制>}。
+     * 装载指定地图与点位序列后直接跳过地图投票、指挥官投票、编制投票与揭示阶段，进入部署阶段。
+     */
+    public SituationSetResult situationSet(
+        MinecraftServer server,
+        String mapQuery,
+        String pointSequence,
+        String teamAFactionQuery,
+        String teamBFactionQuery
+    ) {
+        if (server == null) {
+            return SituationSetResult.fail("服务端未就绪。");
+        }
+        if (!currentPhase.isLobbyLike()) {
+            return SituationSetResult.fail(
+                "当前处于「" + currentPhase.getDisplayName() + "」阶段，请先 /espetro stop 返回主城再预设战局。");
+        }
+        if (org.espetro.dimension.MapEditManager.getInstance().hasSession()) {
+            return SituationSetResult.fail(
+                "地图编辑模式进行中，请先 /espetro editsave 或 /espetro editabandon。");
+        }
+        if (!BattlefieldWorldManager.getInstance().isStartupReady()) {
+            var preparation = BattlefieldWorldManager.getInstance().getStartupPreparation();
+            return SituationSetResult.fail("战场启动重置失败，本次会话地图已禁用："
+                + (preparation.error() == null ? preparation.status().name() : preparation.error()));
+        }
+        if (server.getPlayerCount() < 1) {
+            return SituationSetResult.fail("至少需要 1 名在线玩家才能开始战局。");
+        }
+
+        FactionDataLoader loader = FactionDataProvider.getOrCreateLoader();
+        PreparedSituation prepared;
+        try {
+            prepared = prepareSituation(
+                ExternalConfigBootstrap.getUsableMaps(),
+                loader, mapQuery, pointSequence, teamAFactionQuery, teamBFactionQuery);
+        } catch (IllegalArgumentException e) {
+            return SituationSetResult.fail(e.getMessage());
+        }
+
+        ActiveMapConfig configuredMap = prepared.configuredMap();
+        if (!BattlefieldWorldManager.getInstance().isPrepared(configuredMap)) {
+            return SituationSetResult.fail("地图 " + configuredMap.displayName + " 启动阶段未完成维度准备，无法使用。");
+        }
+
+        clearRoundRuntime(false);
+        PlayerMatchStatsManager.getInstance().resetMatch(
+            server.getPlayerList().getPlayers());
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            TeamManager.removeFromAllTeams(server.getScoreboard(), player.getName().getString());
+            ClassEquipment.clearEquipment(player);
+            applyMatchHoldState(player, HoldAnchor.HUB_HIGH);
+        }
+
+        pendingMap = configuredMap;
+        setPhase(GamePhase.MAP_LOADING);
+
+        String modeLabel = TeamDisplayNames.modeDisplayName(prepared.preset().mode());
+        String factionAName = getFactionShowName(loader, prepared.teamAFactionId(), prepared.teamAFactionId());
+        String factionBName = getFactionShowName(loader, prepared.teamBFactionId(), prepared.teamBFactionId());
+        Espetro.broadcastToAll("§6[管理预设战局] §e正在装载地图 §f" + configuredMap.displayName
+            + " §7[" + modeLabel + " / " + prepared.preset().displayLabel() + "] §cA:" + factionAName
+            + " §7vs §9B:" + factionBName);
+        Espetro.LOGGER.info(
+            "管理预设战局开始装载: map={} ({}), mode={}, preset={}, lane={}, factionA={}, factionB={}, customSeedSpawns={}",
+            configuredMap.displayName, configuredMap.mapFolder,
+            prepared.preset().mode(), prepared.preset().presetFile(), prepared.preset().laneId(),
+            prepared.teamAFactionId(), prepared.teamBFactionId(),
+            prepared.preset().spawnPointsOverride() != null);
+
+        BattlefieldWorldManager.getInstance().importAndLoad(server, configuredMap, result -> {
+            if (currentPhase != GamePhase.MAP_LOADING || pendingMap != configuredMap) {
+                return;
+            }
+            if (!result.success()) {
+                pendingMap = null;
+                setPhase(GamePhase.LOBBY);
+                for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                    applyHubState(player);
+                }
+                Espetro.broadcastToAll("§c[管理预设战局] 地图装载失败：" + result.error());
+                broadcastHubStatus();
+                return;
+            }
+            enterPresetDeploying(server, prepared.teamAFactionId(), prepared.teamBFactionId());
+        });
+
+        return SituationSetResult.ok(
+            "已启动管理预设战局：" + configuredMap.displayName + " [" + modeLabel + " / "
+                + prepared.preset().displayLabel() + "]，A=" + factionAName + " vs B=" + factionBName
+                + "，装载完成后将直接跳过投票进入部署阶段。");
+    }
+
+    /**
+     * 管理预设战局地图装载完成后的直接部署入口：
+     * 跳过地图投票、队伍展示、指挥官投票与编制投票/揭示，直接分配队伍、定案双方编制并进入 DEPLOYING。
+     */
+    private void enterPresetDeploying(MinecraftServer server, String teamAFactionId, String teamBFactionId) {
+        if (server == null || pendingMap == null || !BattlefieldContext.isActive()) {
+            pendingMap = null;
+            setPhase(GamePhase.LOBBY);
+            if (server != null) {
+                for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                    applyHubState(player);
+                }
+            }
+            return;
+        }
+        assignOnlinePlayersToTeams(server);
+        VoteManager.getInstance().initPlayers();
+        ClassSelectManager.getInstance().forcePresetFactions(teamAFactionId, teamBFactionId);
+        startDeploying();
+    }
+
+    /** 自动按组队信息均分在线玩家到 ATTACK / DEFEND（复用普通开局分配逻辑）。 */
+    private void assignOnlinePlayersToTeams(MinecraftServer server) {
+        waitingForTeam.clear();
+        teamSelectedPlayers.clear();
+        midGameJoiners.clear();
+        teamSelectTickCounter = 0;
+        clearAllObservers();
+        TeamManager.refreshDisplayNames(server);
+
+        List<ServerPlayer> allPlayers = new ArrayList<>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            clearPlayerRoundAssignment(player);
+            allPlayers.add(player);
+            applyMatchHoldState(player, HoldAnchor.BATTLEFIELD_WAIT);
+        }
+
+        java.util.Map<UUID, String> assignments =
+            org.espetro.team.PartyManager.getInstance().computeTeamAssignment(allPlayers);
+        assignedTeams.clear();
+        assignedTeams.putAll(assignments);
+
+        for (ServerPlayer player : allPlayers) {
+            if (isObserver(player.getUUID())) {
+                continue;
+            }
+            String team = assignments.get(player.getUUID());
+            if (team == null) team = "ATTACK";
+            applyTeamAssignmentToPlayer(player, team);
+            teamSelectedPlayers.add(player.getUUID());
+        }
+
+        org.espetro.team.PartyManager.getInstance().clearAll();
+        Espetro.LOGGER.info("自动分配队伍完成: {} {}人 {} {}人",
+            TeamDisplayNames.displayName("ATTACK"), countPlayersOnTeam("ATTACK"),
+            TeamDisplayNames.displayName("DEFEND"), countPlayersOnTeam("DEFEND"));
     }
 
     /**
@@ -788,9 +1064,10 @@ public class GameStateManager {
         TeamPackManager.getInstance().reset();
         removeAttackWaitingBarrier();
 
-        // AAS: 部署阶段防守方可用前哨。RAAS: 双方都不可用。
+        // AAS: 部署阶段防守方可用前哨。RAAS/SEED: 双方都不可用。
         if (TeamDisplayNames.isSymmetricMode()) {
-            Espetro.LOGGER.info("RAAS 模式跳过前哨基地激活（双方均不可用）");
+            Espetro.LOGGER.info("{} 模式跳过前哨基地激活（双方均不可用）",
+                TeamDisplayNames.modeDisplayName(BattlefieldContext.getObjectiveMode()));
         } else {
             OutpostManager.getInstance().activate();
         }
@@ -815,8 +1092,9 @@ public class GameStateManager {
         broadcastClassSelectionForDeploy();
 
         if (TeamDisplayNames.isSymmetricMode()) {
-            Espetro.LOGGER.info("部署阶段开始，持续{}秒（RAAS：无攻方等待屏障）",
-                GameConfig.getDeployTimeoutSeconds());
+            Espetro.LOGGER.info("部署阶段开始，持续{}秒（{}：无攻方等待屏障）",
+                GameConfig.getDeployTimeoutSeconds(),
+                TeamDisplayNames.modeDisplayName(BattlefieldContext.getObjectiveMode()));
         } else {
             Espetro.LOGGER.info("防守部署阶段开始，持续{}秒，攻方等待区域边长{}格，高{}格",
                 GameConfig.getDeployTimeoutSeconds(), ATTACK_WAITING_BARRIER_SIDE, ATTACK_WAITING_BARRIER_HEIGHT);
@@ -1694,7 +1972,8 @@ public class GameStateManager {
             new org.espetro.network.GamePhaseSyncPacket(
                 currentPhase,
                 getCurrentMapFolder(),
-                BattlefieldContext.getObjectiveMode()));
+                BattlefieldContext.getObjectiveMode(),
+                getCurrentMapDisplayName()));
 
         switch (currentPhase) {
             case LOBBY, WAITING_FOR_PLAYERS -> {
@@ -2083,7 +2362,8 @@ public class GameStateManager {
             new org.espetro.network.GamePhaseSyncPacket(
                 currentPhase,
                 getCurrentMapFolder(),
-                BattlefieldContext.getObjectiveMode()));
+                BattlefieldContext.getObjectiveMode(),
+                getCurrentMapDisplayName()));
         NetworkManager.sendOpenFactionScreen(player);
 
         player.sendSystemMessage(Component.literal("§6========================================"));

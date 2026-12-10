@@ -29,8 +29,14 @@ public class MapVoteStatePacket {
         public final String mapFolder;
         public final String displayName;
         public final String dimensionId;
+        public final String voteId;
 
         public Candidate(String mapFolder, String displayName, String dimensionId) {
+            this(mapFolder, displayName, dimensionId, mapFolder);
+        }
+
+        public Candidate(String mapFolder, String displayName, String dimensionId, String voteId) {
+            this.voteId = voteId;
             this.mapFolder = mapFolder;
             this.displayName = displayName;
             this.dimensionId = dimensionId;
@@ -53,11 +59,11 @@ public class MapVoteStatePacket {
     public static MapVoteStatePacket from(MapVoteManager mgr, ServerPlayer viewer) {
         List<Candidate> list = new ArrayList<>();
         for (var c : mgr.getCandidates()) {
-            list.add(new Candidate(c.mapFolder, c.displayName, c.dimensionId.toString()));
+            list.add(new Candidate(c.mapFolder, c.voteLabel(), c.dimensionId.toString(), c.voteId()));
         }
         String my = viewer != null ? mgr.getPlayerVote(viewer.getUUID()) : null;
-        String winFolder = mgr.getWinner() != null ? mgr.getWinner().mapFolder : null;
-        String winName = mgr.getWinner() != null ? mgr.getWinner().displayName : null;
+        String winFolder = mgr.getWinner() != null ? mgr.getWinner().voteId() : null;
+        String winName = mgr.getWinner() != null ? mgr.getWinner().voteLabel() : null;
         long end = 0L;
         if (viewer != null && viewer.server != null) {
             end = mgr.getEndGameTime(viewer.server);
@@ -76,7 +82,7 @@ public class MapVoteStatePacket {
             String folder = buf.readUtf();
             String name = buf.readUtf();
             String dimId = buf.readUtf();
-            candidates.add(new Candidate(folder, name, dimId));
+            candidates.add(new Candidate(folder, name, dimId, buf.readUtf()));
         }
         int m = buf.readVarInt();
         Map<String, Integer> tally = new LinkedHashMap<>();
@@ -98,6 +104,7 @@ public class MapVoteStatePacket {
             buf.writeUtf(c.mapFolder);
             buf.writeUtf(c.displayName);
             buf.writeUtf(c.dimensionId);
+            buf.writeUtf(c.voteId);
         }
         buf.writeVarInt(tally.size());
         for (Map.Entry<String, Integer> e : tally.entrySet()) {

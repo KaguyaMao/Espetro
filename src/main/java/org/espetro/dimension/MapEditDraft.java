@@ -202,9 +202,13 @@ public final class MapEditDraft {
 
     private final String mapFolder;
     private String captureTarget = LEGACY_TARGET;
+    private boolean seedPresetTarget;
+    private boolean baseSpawnModified;
+    private boolean vehModified;
     private final Map<String, PointDraft> points = new LinkedHashMap<>();
     private final Map<String, PendingCorner> corners = new LinkedHashMap<>();
     private final Map<Side, Spot> spawn = new EnumMap<>(Side.class);
+    private final Map<Side, Spot> seedSpawn = new EnumMap<>(Side.class);
     private final LinkedHashSet<String> vehTypes = new LinkedHashSet<>();
     private final Map<String, List<VehPoint>> vehPoints = new LinkedHashMap<>();
 
@@ -337,7 +341,25 @@ public final class MapEditDraft {
     }
 
     private static @Nullable int[] posFromJson(@Nullable JsonElement element) {
-        if (element == null || !element.isJsonObject()) {
+        if (element == null || element.isJsonNull()) {
+            return null;
+        }
+        if (element.isJsonArray()) {
+            JsonArray arr = element.getAsJsonArray();
+            if (arr.size() != 3) {
+                return null;
+            }
+            try {
+                return new int[] {
+                    (int) Math.floor(arr.get(0).getAsDouble()),
+                    (int) Math.floor(arr.get(1).getAsDouble()),
+                    (int) Math.floor(arr.get(2).getAsDouble())
+                };
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+        if (!element.isJsonObject()) {
             return null;
         }
         JsonObject obj = element.getAsJsonObject();
@@ -369,6 +391,140 @@ public final class MapEditDraft {
 
     public void setCaptureTarget(String target) {
         this.captureTarget = target == null || target.isBlank() ? LEGACY_TARGET : target.trim();
+        if (LEGACY_TARGET.equalsIgnoreCase(this.captureTarget)) {
+            this.seedPresetTarget = false;
+            this.seedSpawn.clear();
+        }
+    }
+
+    public boolean isSeedPresetTarget() {
+        return seedPresetTarget;
+    }
+
+    public void setSeedPresetTarget(boolean seedPresetTarget) {
+        this.seedPresetTarget = seedPresetTarget;
+    }
+
+    public boolean isBaseSpawnModified() {
+        return baseSpawnModified;
+    }
+
+    public boolean isVehModified() {
+        return vehModified;
+    }
+
+    /**
+     * 新建一个干净的 SEED 点位预设草稿：切换目标、标记 SEED 模式，
+     * 并清空旧草稿中的据点、待提交角点与 SEED 独立主基地（保留地图默认 spawn/veh 基线）。
+     */
+    public void beginNewSeedPreset(String target) {
+        this.captureTarget = target;
+        this.seedPresetTarget = true;
+        this.points.clear();
+        this.corners.clear();
+        this.seedSpawn.clear();
+    }
+
+    /**
+     * 切换据点写入目标并从磁盘重载该目标文件已有的据点与 SEED 独立主基地。
+     */
+    public void loadCaptureTargetFromDisk(Path esConfigDir, String target) {
+        String normalized = target == null || target.isBlank() ? LEGACY_TARGET : target.trim();
+        this.captureTarget = normalized;
+        this.points.clear();
+        this.corners.clear();
+        this.seedSpawn.clear();
+        this.seedPresetTarget = false;
+
+        Path file = MapEditConfigWriter.resolveCapturePath(esConfigDir, normalized);
+        if (file == null || !Files.isRegularFile(file)) {
+            return;
+        }
+        List<PointDraft> loaded = readPlannedPoints(file);
+        if (loaded != null) {
+            for (PointDraft point : loaded) {
+                this.points.put(point.name().toLowerCase(Locale.ROOT), point);
+            }
+        }
+        try {
+            JsonObject root = JsonParser.parseString(
+                Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
+            this.seedPresetTarget = isSeedPresetJson(root);
+            SpawnPointsSnapshot override = SpawnPointsSnapshot.parseOptionalOverride(root, null);
+            // 也兼容单侧覆盖（直接从容器读取已存在的一侧）
+            if (override != null) {
+                if (override.attack != null) {
+                    this.seedSpawn.put(Side.ATTACK, new Spot(
+                        override.attack.x(), override.attack.y(), override.attack.z(), override.attack.yaw()));
+                }
+                if (override.defend != null) {
+                    this.seedSpawn.put(Side.DEFEND, new Spot(
+                        override.defend.x(), override.defend.y(), override.defend.z(), override.defend.yaw()));
+                }
+            } else {
+                loadPartialSeedSpawns(root);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 读取失败保留空点位
+        }
+    }
+
+    private void loadPartialSeedSpawns(JsonObject root) {
+        JsonObject container = null;
+        for (String key : List.of("seedSpawnPoints", "seed_spawn_points", "spawnPoints", "spawn_points", "mainBases", "main_bases")) {
+            if (root.has(key) && root.get(key).isJsonObject()) {
+                container = root.getAsJsonObject(key);
+                break;
+            }
+        }
+        if (container == null) {
+            return;
+        }
+        Spot atk = firstSpot(container, "ATTACK", "attack", "teamA", "TEAM_A", "A");
+        Spot def = firstSpot(container, "DEFEND", "defend", "teamB", "TEAM_B", "B");
+        if (atk != null) this.seedSpawn.put(Side.ATTACK, atk);
+        if (def != null) this.seedSpawn.put(Side.DEFEND, def);
+    }
+
+    private static @Nullable Spot firstSpot(JsonObject container, String... keys) {
+        for (String key : keys) {
+            if (!container.has(key)) continue;
+            JsonElement el = container.get(key);
+            if (el.isJsonObject()) {
+                Spot s = spotFromJson(el);
+                if (s != null) return s;
+            } else if (el.isJsonArray()) {
+                JsonArray arr = el.getAsJsonArray();
+                if (arr.size() == 3 && arr.get(0).isJsonPrimitive() && arr.get(0).getAsJsonPrimitive().isNumber()) {
+                    try {
+                        return new Spot(arr.get(0).getAsDouble(), arr.get(1).getAsDouble(), arr.get(2).getAsDouble(), 0f);
+                    } catch (RuntimeException ignored) {
+                    }
+                } else if (arr.size() > 0 && arr.get(0).isJsonObject()) {
+                    Spot s = spotFromJson(arr.get(0));
+                    if (s != null) return s;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static boolean isSeedPresetJson(JsonObject root) {
+        if (root == null) {
+            return false;
+        }
+        if (root.has("modes") && root.get("modes").isJsonArray()) {
+            for (JsonElement el : root.getAsJsonArray("modes")) {
+                if (el.isJsonPrimitive() && "SEED".equalsIgnoreCase(el.getAsString().trim())) {
+                    return true;
+                }
+            }
+        }
+        if (root.has("objectiveMode") && root.get("objectiveMode").isJsonPrimitive()
+            && "SEED".equalsIgnoreCase(root.get("objectiveMode").getAsString().trim())) {
+            return true;
+        }
+        return root.has("seed") && root.get("seed").isJsonObject();
     }
 
     public List<PointDraft> points() {
@@ -422,6 +578,27 @@ public final class MapEditDraft {
 
     public void setSpawn(Side side, Spot spot) {
         spawn.put(side, spot);
+        baseSpawnModified = true;
+    }
+
+    // ------------------------------------------------------------------
+    // SEED 预设独立主基地（仅写入当前 Points/*.json，不改动 spawn_points.json）
+    // ------------------------------------------------------------------
+
+    public @Nullable Spot seedSpawn(Side side) {
+        return seedSpawn.get(side);
+    }
+
+    public void setSeedSpawn(Side side, Spot spot) {
+        seedSpawn.put(side, spot);
+    }
+
+    public boolean hasSeedSpawns() {
+        return !seedSpawn.isEmpty();
+    }
+
+    public void clearSeedSpawns() {
+        seedSpawn.clear();
     }
 
     // ------------------------------------------------------------------
@@ -442,6 +619,7 @@ public final class MapEditDraft {
 
     public void addVehType(String type) {
         vehTypes.add(normalizeType(type));
+        vehModified = true;
     }
 
     public List<VehPoint> vehPoints(String type) {
@@ -480,6 +658,7 @@ public final class MapEditDraft {
     public String addVehPoint(String type, Side side, Spot spot, @Nullable String preferredId) {
         String normalized = normalizeType(type);
         addVehType(normalized);
+        vehModified = true;
         List<VehPoint> list = vehPoints.computeIfAbsent(normalized, k -> new ArrayList<>());
         if (preferredId != null && !preferredId.isBlank()) {
             String id = preferredId.trim();
@@ -512,7 +691,11 @@ public final class MapEditDraft {
         if (list == null || id == null) {
             return false;
         }
-        return list.removeIf(point -> point.id().equalsIgnoreCase(id.trim()));
+        boolean removed = list.removeIf(point -> point.id().equalsIgnoreCase(id.trim()));
+        if (removed) {
+            vehModified = true;
+        }
+        return removed;
     }
 
     // ------------------------------------------------------------------
@@ -543,6 +726,26 @@ public final class MapEditDraft {
             if (point.box().sizeX() < MIN_SPAN && point.box().sizeY() < MIN_SPAN
                 && point.box().sizeZ() < MIN_SPAN) {
                 problems.add("据点 " + point.name() + " 体积过小（三轴都 < " + MIN_SPAN + "）");
+            }
+        }
+        if (seedPresetTarget) {
+            if (points.isEmpty()) {
+                problems.add("SEED 点位预设至少需要 1 个据点");
+            } else {
+                Set<Integer> batches = new LinkedHashSet<>();
+                for (PointDraft point : points()) {
+                    String upper = point.name().trim().toUpperCase(Locale.ROOT);
+                    if (!upper.matches("[A-Z]")) {
+                        problems.add("SEED 据点名称必须是单个大写字母(A-Z): " + point.name());
+                    }
+                    batches.add(point.batch());
+                }
+                int maxBatch = batches.stream().mapToInt(Integer::intValue).max().orElse(0);
+                for (int b = 1; b <= maxBatch; b++) {
+                    if (!batches.contains(b)) {
+                        problems.add("SEED 据点批次必须从 1 开始且连续（缺少批次 " + b + "）");
+                    }
+                }
             }
         }
         for (Side side : Side.values()) {
@@ -630,6 +833,9 @@ public final class MapEditDraft {
         root.addProperty("version", 1);
         root.addProperty("mapFolder", mapFolder);
         root.addProperty("captureTarget", captureTarget);
+        root.addProperty("seedPresetTarget", seedPresetTarget);
+        root.addProperty("baseSpawnModified", baseSpawnModified);
+        root.addProperty("vehModified", vehModified);
 
         JsonArray pointArray = new JsonArray();
         for (PointDraft point : points()) {
@@ -660,6 +866,17 @@ public final class MapEditDraft {
         }
         root.add("spawn", spawnObj);
 
+        if (!seedSpawn.isEmpty()) {
+            JsonObject seedSpawnObj = new JsonObject();
+            for (Side side : Side.values()) {
+                Spot spot = seedSpawn.get(side);
+                if (spot != null) {
+                    seedSpawnObj.add(side.name(), spotJson(spot));
+                }
+            }
+            root.add("seedSpawn", seedSpawnObj);
+        }
+
         JsonArray typeArray = new JsonArray();
         for (String type : vehTypes) {
             typeArray.add(type);
@@ -683,6 +900,15 @@ public final class MapEditDraft {
             root.has("mapFolder") ? root.get("mapFolder").getAsString() : "unknown");
         if (root.has("captureTarget") && root.get("captureTarget").isJsonPrimitive()) {
             draft.captureTarget = root.get("captureTarget").getAsString();
+        }
+        if (root.has("seedPresetTarget") && root.get("seedPresetTarget").isJsonPrimitive()) {
+            draft.seedPresetTarget = root.get("seedPresetTarget").getAsBoolean();
+        }
+        if (root.has("baseSpawnModified") && root.get("baseSpawnModified").isJsonPrimitive()) {
+            draft.baseSpawnModified = root.get("baseSpawnModified").getAsBoolean();
+        }
+        if (root.has("vehModified") && root.get("vehModified").isJsonPrimitive()) {
+            draft.vehModified = root.get("vehModified").getAsBoolean();
         }
         if (root.has("points") && root.get("points").isJsonArray()) {
             for (JsonElement element : root.getAsJsonArray("points")) {
@@ -720,6 +946,16 @@ public final class MapEditDraft {
                 Spot spot = spotFromJson(entry.getValue());
                 if (side != null && spot != null) {
                     draft.spawn.put(side, spot);
+                }
+            }
+        }
+        if (root.has("seedSpawn") && root.get("seedSpawn").isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry
+                    : root.getAsJsonObject("seedSpawn").entrySet()) {
+                Side side = Side.of(entry.getKey());
+                Spot spot = spotFromJson(entry.getValue());
+                if (side != null && spot != null) {
+                    draft.seedSpawn.put(side, spot);
                 }
             }
         }
@@ -805,7 +1041,13 @@ public final class MapEditDraft {
             veh.add(type + "×" + vehPoints(type).size());
         }
         lines.add("载具点：" + (veh.isEmpty() ? "（空）" : String.join(", ", veh)));
-        lines.add("写入目标：" + captureTarget);
+        lines.add("写入目标：" + captureTarget + (seedPresetTarget ? " [SEED]" : ""));
+        if (seedPresetTarget || !seedSpawn.isEmpty()) {
+            Spot sa = seedSpawn.get(Side.ATTACK);
+            Spot sb = seedSpawn.get(Side.DEFEND);
+            lines.add("SEED独立主基地：A=" + (sa == null ? "沿用默认" : sa.describe())
+                + " | B=" + (sb == null ? "沿用默认" : sb.describe()));
+        }
         return lines;
     }
 

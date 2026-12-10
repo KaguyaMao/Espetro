@@ -31,8 +31,7 @@ public final class ActiveMapConfig {
         "team_pack.json",
         "VehSpawn.json",
         "SquadTypes.json",
-        ESPointsMapSnapshot.TACTICAL_MAP_FILE,
-        ESPointsMapSnapshot.CAPTURE_POINTS_FILE
+        ESPointsMapSnapshot.TACTICAL_MAP_FILE
     );
 
     public final String displayName;
@@ -74,18 +73,91 @@ public final class ActiveMapConfig {
         return game == null ? "normal" : game.environment;
     }
 
-    /** Returns a per-round copy with AAS/RAAS resolved for the supplied seed. */
+    /** Returns a per-round copy with AAS/RAAS/SEED resolved for the supplied seed. */
     public ActiveMapConfig forRound(long seed) {
         if (!usable || esPoints == null) {
             return this;
         }
+        boolean seedMode = org.espetro.team.TeamDisplayNames.isSeedMode(esPoints.objectiveMode);
+        GameSettingsSnapshot roundGame = game;
+        SpawnPointsSnapshot roundSpawns = spawnPoints;
+        ESPointsMapSnapshot roundEsPoints = esPoints.forRound(seed);
+        if (seedMode) {
+            if (roundEsPoints.objectivePreset.isEmpty()) {
+                SituationPresetResolver.ResolvedPreset chosen =
+                    SituationPresetResolver.resolveSeedRoundPreset(this, seed);
+                if (chosen != null) {
+                    roundEsPoints = esPoints.forPreset(
+                        chosen.mode(), chosen.presetFile(), chosen.laneId(), seed);
+                    if (chosen.spawnPointsOverride() != null && chosen.spawnPointsOverride().valid) {
+                        roundSpawns = chosen.spawnPointsOverride();
+                    }
+                    if (chosen.restrictedZoneOverride() != null && roundGame != null) {
+                        roundGame = roundGame.withMainBaseRestrictedZone(chosen.restrictedZoneOverride());
+                    }
+                }
+            }
+            return new ActiveMapConfig(
+                displayName, mapFolder, dimensionId, templateWorldDir, esConfigDir,
+                dimensionJson, roundGame, roundSpawns,
+                VehSpawnSnapshot.empty(), squadTypes,
+                outpostsJson, bastionJson, logisticsJson, teamPackJson,
+                roundEsPoints, null, rejectionReasons
+            );
+        }
         return new ActiveMapConfig(
             displayName, mapFolder, dimensionId, templateWorldDir, esConfigDir,
-            dimensionJson, game, spawnPoints,
+            dimensionJson, game, roundSpawns,
             org.espetro.naval.AmphibiousDeployment.mergedVehSpawn(vehSpawn), squadTypes,
             outpostsJson, bastionJson, logisticsJson, teamPackJson,
-            esPoints.forRound(seed), amphibious, rejectionReasons
+            roundEsPoints, amphibious, rejectionReasons
         );
+    }
+
+    public ActiveMapConfig withVoteMode(String mode) {
+        if (!esPoints.voteModes.contains(mode)) throw new IllegalArgumentException("Unsupported mode: " + mode);
+        return new ActiveMapConfig(displayName, mapFolder, dimensionId, templateWorldDir, esConfigDir,
+            dimensionJson, game, spawnPoints, vehSpawn, squadTypes, outpostsJson, bastionJson,
+            logisticsJson, teamPackJson, esPoints.forMode(mode, 0L), amphibious, rejectionReasons);
+    }
+
+    /**
+     * 按管理预设战局（{@code /espetro situationset}）解析出的点位序列生成对局配置副本。
+     * SEED 模式下会应用点位预设中的独立主基地并清空本局载具配置。
+     */
+    public ActiveMapConfig withSituationPreset(SituationPresetResolver.ResolvedPreset preset) {
+        if (preset == null) {
+            throw new IllegalArgumentException("preset 不能为空");
+        }
+        if (esPoints == null) {
+            throw new IllegalArgumentException("地图缺少 ESPoints 配置");
+        }
+        boolean seedMode = org.espetro.team.TeamDisplayNames.isSeedMode(preset.mode());
+        GameSettingsSnapshot effectiveGame =
+            (seedMode && preset.restrictedZoneOverride() != null && game != null)
+                ? game.withMainBaseRestrictedZone(preset.restrictedZoneOverride())
+                : game;
+        SpawnPointsSnapshot effectiveSpawns =
+            (seedMode && preset.spawnPointsOverride() != null && preset.spawnPointsOverride().valid)
+                ? preset.spawnPointsOverride()
+                : spawnPoints;
+        VehSpawnSnapshot effectiveVehSpawn = seedMode ? VehSpawnSnapshot.empty() : vehSpawn;
+        AmphibiousConfig effectiveAmphibious = seedMode ? null : amphibious;
+        return new ActiveMapConfig(
+            displayName, mapFolder, dimensionId, templateWorldDir, esConfigDir,
+            dimensionJson, effectiveGame, effectiveSpawns, effectiveVehSpawn, squadTypes,
+            outpostsJson, bastionJson, logisticsJson, teamPackJson,
+            esPoints.forPreset(preset.mode(), preset.presetFile(), preset.laneId(), 0L),
+            effectiveAmphibious, rejectionReasons
+        );
+    }
+
+    public String voteId() {
+        return esPoints == null ? mapFolder : esPoints.objectiveMode + ":" + mapFolder;
+    }
+
+    public String voteLabel() {
+        return esPoints == null ? displayName : esPoints.objectiveMode + " · " + displayName;
     }
 
     public final List<String> rejectionReasons;

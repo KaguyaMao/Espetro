@@ -14,8 +14,8 @@ import org.espetro.client.aui.GuiElement;
 /**
  * Radio 范围补给状态缓存与 AUI HUD 元素。
  *
- * <p>关键信息变化时，原素材补给图标重新烘焙并上传成一张透明底的高分辨率动态纹理；
- * 相同数据不会重建或上传。进度槽与数值每帧直接绘制，普通帧没有位图重建成本。</p>
+ * <p>资源或主题更新时，补给图标重新烘焙并上传成一张透明底的高分辨率动态纹理；
+ * 补给数值变化只更新文字与进度。进度槽与数值每帧直接绘制，普通帧没有位图重建成本。</p>
  */
 public final class FobSupplyHud {
 
@@ -38,6 +38,8 @@ public final class FobSupplyHud {
     private static final int ICON_RASTER_SCALE = 4;
 
     private static boolean inRange;
+    private static String ammoText = "0";
+    private static String constructionText = "0";
     private static int construction;
     private static int ammunition;
     private static int maxConstruction = 1;
@@ -83,6 +85,8 @@ public final class FobSupplyHud {
             return;
         }
         inRange = true;
+        if (ammunition != nextAmmunition) ammoText = Integer.toString(nextAmmunition);
+        if (construction != nextConstruction) constructionText = Integer.toString(nextConstruction);
         construction = nextConstruction;
         ammunition = nextAmmunition;
         maxConstruction = nextMaxConstruction;
@@ -101,7 +105,7 @@ public final class FobSupplyHud {
         applyStateToElement();
     }
 
-    /** Resource-pack reloads invalidate the cached glyph atlas, not the HUD state. */
+    /** Invalidate baked icons when the source textures change. */
     public static void onResourceReload() {
         if (activeElement != null) {
             activeElement.invalidateResources();
@@ -132,6 +136,7 @@ public final class FobSupplyHud {
 
     static void resetStateForTest() {
         inRange = false;
+        ammoText = constructionText = "0";
         construction = 0;
         ammunition = 0;
         maxConstruction = 1;
@@ -143,16 +148,16 @@ public final class FobSupplyHud {
         activeElement = null;
     }
 
-    /**
-     * Event-redrawn MUtil texture. The bitmap is rebuilt only after applyState marks
-     * it dirty; normal render frames never redraw its individual contents.
-     */
+    /** The two supply icons share a texture for the current resource pack and theme. */
     private static final class SupplyElement extends GuiElement {
 
         private NativeImage pixels;
         private SupplyIcons.Sources iconSources;
         private DynamicTexture texture;
         private ResourceLocation textureLocation;
+        private FobSupplySyncPacket.HabStatus lastStatus;
+        private String statusText;
+        private int textRevision;
         private boolean dirty = true;
         private boolean failed;
         private long themeRevision = -1L;
@@ -161,10 +166,8 @@ public final class FobSupplyHud {
             super(0, 0, PANEL_WIDTH, PANEL_HEIGHT);
         }
 
-        /** Network/root events only: mark one future bitmap upload as necessary. */
         private void applyState() {
             setVisible(inRange);
-            if (inRange) dirty = true;
         }
 
         private void invalidateResources() {
@@ -205,21 +208,26 @@ public final class FobSupplyHud {
             }
 
             int textY = panelY + SUPPLY_CENTER - Minecraft.getInstance().font.lineHeight / 2;
-            UiPaint.textScaled(graphics, Integer.toString(ammunition), panelX + CONTENT_X,
+            UiPaint.textScaled(graphics, ammoText, panelX + CONTENT_X,
                 textY, UiTheme.WORLD_NEGATIVE, 1f, true);
-            UiPaint.textScaled(graphics, Integer.toString(construction), panelX + CONSTRUCTION_X + ICON_SIZE + 4,
+            UiPaint.textScaled(graphics, constructionText, panelX + CONSTRUCTION_X + ICON_SIZE + 4,
                 textY, UiTheme.WORLD_WARNING, 1f, true);
 
             boolean operational = habStatus == FobSupplySyncPacket.HabStatus.ACTIVE;
             drawStatusIcon(graphics, HAB_ICON, panelX + PAD, panelY + HAB_CENTER,
                 43, 51, operational ? UiTheme.HUD_CYAN : UiTheme.WORLD_MUTED);
-            String status = switch (habStatus) {
-                case ACTIVE -> "hud.espetro.fob.hab_active";
-                case INACTIVE -> "hud.espetro.fob.hab_inactive";
-                case UNKNOWN -> "hud.espetro.fob.hab_unknown";
-            };
+            if (lastStatus != habStatus || textRevision != HudTextMetrics.revision()) {
+                String status = switch (habStatus) {
+                    case ACTIVE -> "hud.espetro.fob.hab_active";
+                    case INACTIVE -> "hud.espetro.fob.hab_inactive";
+                    case UNKNOWN -> "hud.espetro.fob.hab_unknown";
+                };
+                statusText = Component.translatable(status).getString();
+                lastStatus = habStatus;
+                textRevision = HudTextMetrics.revision();
+            }
             int habTextHeight = Math.round(Minecraft.getInstance().font.lineHeight * UiTheme.TYPE_MICRO);
-            UiPaint.textScaled(graphics, Component.translatable(status).getString(),
+            UiPaint.textScaled(graphics, statusText,
                 panelX + CONTENT_X, panelY + HAB_CENTER - habTextHeight / 2,
                 operational ? UiTheme.WORLD_TEXT : UiTheme.WORLD_MUTED,
                 UiTheme.TYPE_MICRO, true);

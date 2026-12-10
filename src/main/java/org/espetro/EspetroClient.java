@@ -119,7 +119,10 @@ public class EspetroClient {
     private static void registerReloadListeners(
             net.minecraftforge.client.event.RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((net.minecraft.server.packs.resources.ResourceManagerReloadListener)
-            resourceManager -> org.espetro.client.gui.FobSupplyHud.onResourceReload());
+            resourceManager -> {
+                org.espetro.client.gui.HudTextMetrics.onResourceReload();
+                org.espetro.client.gui.FobSupplyHud.onResourceReload();
+            });
     }
 
     private static void onClientTick(net.minecraftforge.event.TickEvent.ClientTickEvent event) {

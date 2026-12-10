@@ -18,6 +18,8 @@ public class GameStateResponsePacket {
     private final int timeRemaining;
     private final String mapFolder;
     private final String objectiveMode;
+    /** 当前地图显示名称（如「萧风谷」）；空串表示未知。 */
+    private final String mapDisplayName;
 
     public GameStateResponsePacket(String phaseName, String playerTeam, String playerFaction,
                                     String activeTeam, int timeRemaining) {
@@ -32,6 +34,13 @@ public class GameStateResponsePacket {
     public GameStateResponsePacket(String phaseName, String playerTeam, String playerFaction,
                                    String activeTeam, int timeRemaining, String mapFolder,
                                    String objectiveMode) {
+        this(phaseName, playerTeam, playerFaction, activeTeam, timeRemaining, mapFolder,
+            objectiveMode, "");
+    }
+
+    public GameStateResponsePacket(String phaseName, String playerTeam, String playerFaction,
+                                   String activeTeam, int timeRemaining, String mapFolder,
+                                   String objectiveMode, String mapDisplayName) {
         this.phaseName = phaseName;
         this.playerTeam = playerTeam;
         this.playerFaction = playerFaction;
@@ -39,6 +48,7 @@ public class GameStateResponsePacket {
         this.timeRemaining = timeRemaining;
         this.mapFolder = mapFolder == null ? "" : mapFolder;
         this.objectiveMode = objectiveMode == null ? "" : objectiveMode;
+        this.mapDisplayName = mapDisplayName == null ? "" : mapDisplayName;
     }
 
     public static GameStateResponsePacket read(FriendlyByteBuf buf) {
@@ -48,6 +58,7 @@ public class GameStateResponsePacket {
             buf.readUtf(),
             buf.readUtf(),
             buf.readVarInt(),
+            buf.readUtf(),
             buf.readUtf(),
             buf.readUtf()
         );
@@ -61,6 +72,7 @@ public class GameStateResponsePacket {
         buf.writeVarInt(timeRemaining);
         buf.writeUtf(mapFolder);
         buf.writeUtf(objectiveMode);
+        buf.writeUtf(mapDisplayName);
     }
 
     public void handle(Supplier<NetworkEvent.Context> ctx) {
@@ -83,4 +95,5 @@ public class GameStateResponsePacket {
     public int getTimeRemaining() { return timeRemaining; }
     public String getMapFolder() { return mapFolder; }
     public String getObjectiveMode() { return objectiveMode; }
+    public String getMapDisplayName() { return mapDisplayName; }
 }

@@ -127,6 +127,41 @@ class ESPointsMapSnapshotTest {
         assertTrue(round.capturePointsJson.contains("objectiveMode"));
     }
 
+    @Test
+    void presetsWithoutLegacyFileProduceOneCardPerModeAndPreserveWinningMode(@TempDir Path root) throws Exception {
+        Path config = Files.createDirectories(root.resolve("EsConfig"));
+        writeTactical(config, "");
+        Files.writeString(config.resolve("game.json"), "{\"game\":{\"objectiveMode\":\"AAS\"}}");
+        Path pool = Files.createDirectories(root.resolve("Points"));
+        String fixed = """
+            {"plannedPoints":[{"name":"A","batch":1,"pos1":[0,60,0],"pos2":[4,70,4]}]}
+            """;
+        Files.writeString(pool.resolve("a.json"), fixed);
+        Files.writeString(pool.resolve("b.json"), fixed.replace("{\"plannedPoints\"", "{\"modes\":[\"RAAS\"],\"plannedPoints\""));
+        Files.copy(pool.resolve("b.json"), pool.resolve("c.json"));
+        var snapshot = ESPointsMapSnapshot.load(config);
+        assertEquals(java.util.List.of("AAS", "RAAS"), snapshot.voteModes);
+        assertEquals("AAS", snapshot.objectiveMode);
+        var round = snapshot.forMode("RAAS", 0).forRound(9);
+        assertEquals("RAAS", round.objectiveMode);
+        assertEquals(9L, round.objectiveSeed);
+    }
+
+    @Test
+    void gameDefaultDoesNotMaskExplicitLegacyMode(@TempDir Path root) throws Exception {
+        Path config = Files.createDirectories(root.resolve("EsConfig"));
+        writeValidFiles(config, "");
+        Files.writeString(config.resolve("game.json"), "{\"game\":{\"objectiveMode\":\"RAAS\"}}");
+        Path legacy = config.resolve("CapturePoints.json");
+        String points = Files.readString(legacy);
+        Files.writeString(legacy, points.replace("\"totalBatches\"", "\"objectiveMode\":\"AAS\",\"totalBatches\""));
+        Path pool = Files.createDirectories(root.resolve("Points"));
+        Files.writeString(pool.resolve("other.json"), points.replace("\"totalBatches\"", "\"modes\":[\"RAAS\"],\"totalBatches\""));
+        var map = ESPointsMapSnapshot.load(config);
+        assertEquals(java.util.List.of("AAS", "RAAS"), map.voteModes);
+        assertEquals("RAAS", map.objectiveMode);
+    }
+
     private static void writeValidFiles(Path dir, String background) throws Exception {
         writeTactical(dir, background);
         Files.writeString(dir.resolve("CapturePoints.json"), """

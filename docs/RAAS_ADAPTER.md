@@ -1,30 +1,89 @@
-# RAAS / AAS 适配说明（Espetro 薄适配层）
+# 同图 AAS / RAAS 投票与据点显示
 
-## 职责划分
+更新于 2026-12-08，适用于 Forge 1.20.1 的 Espetro 与 ESPoints 常规占点模式。
 
-| 模组 | 职责 |
+## 投票到开局
+
+例如「河谷」有两份 AAS 方案、三份 RAAS 方案。投票页显示 **AAS · 河谷** 和 **RAAS · 河谷** 两张卡，各自计票，共用河谷预览图。玩家改投另一张卡后，旧票移出。相同最高票数时从并列选项中随机，零票时从全部候选中随机。
+
+每轮沿用原有地图入池条件，随机抽取最多六张地图，再展开这些地图支持的全部模式。每页最多六张卡，超过时用滚轮翻页。模式名放在卡片标题开头，即使地图名需要截短也能区分。
+
+胜出的模式随地图一起交给 ESPoints。开局先从**该模式**的匹配预设中等概率抽一份。如果预设提供多条 RAAS 路线，再等概率抽一条。预设和路线分别使用本局种子及其派生种子。配置不变时，同一种子可复现同一选择；连续两局仍可能抽中相同方案。
+
+## 地图作者配置
+
+```text
+EsWorld/河谷/
+  EsConfig/game.json
+  EsConfig/TacticalMap.json
+  Points/aas_east.json
+  Points/aas_west.json
+  Points/raas_valley.json
+```
+
+`game.json` 中的 `game.objectiveMode` 是默认模式。把每个预设支持的模式写进其顶层 `modes` 数组。只使用预设池的地图可以省略旧的 `EsConfig/CapturePoints.json`。旧地图仍可沿用这个文件；同模式存在池内预设时优先从池中抽取。若只有一种可用模式，投票页只显示一张卡。
+
+一份可使用的 AAS 预设示例：
+
+```json
+{
+  "modes": ["AAS"],
+  "plannedPoints": [
+    {"name":"A","batch":1,"pos1":[0,60,0],"pos2":[8,70,8]},
+    {"name":"B","batch":2,"pos1":[32,60,0],"pos2":[40,70,8]}
+  ]
+}
+```
+
+一份带两条路线的 RAAS 预设示例：
+
+```json
+{
+  "modes": ["RAAS"],
+  "raas": {
+    "points": [
+      {"id":"west","pos1":[0,60,0],"pos2":[8,70,8]},
+      {"id":"north","pos1":[32,60,-24],"pos2":[40,70,-16]},
+      {"id":"south","pos1":[32,60,16],"pos2":[40,70,24]},
+      {"id":"east","pos1":[64,60,0],"pos2":[72,70,8]}
+    ],
+    "lanes": [
+      {"id":"north_route","stages":[["west"],["north"],["east"]]},
+      {"id":"south_route","stages":[["west"],["south"],["east"]]}
+    ]
+  }
+}
+```
+
+若在一个阶段写入 `["north","south"]`，两点都参与本局，占齐才会推进。预先固定好阶段的 RAAS 也可使用 `plannedPoints` 加 `"modes":["RAAS"]`。一份固定点位可用 `"modes":["AAS","RAAS"]` 共用。同一文件同时提供固定点位和 `raas` 时，AAS 读取固定点位，RAAS 读取路线。批次从 1 连续编号；显式设置 `totalBatches` 时，应等于最大批次。原生 RAAS 路线至少三个阶段，一条路线展开后最多 26 个争夺点。
+
+RAAS 部署倒计时内双方均禁止发动载具，进入战斗后解除限制。AAS 部署阶段仅限制进攻方。
+
+## 地图上应看到什么
+
+| 情况 | 玩家看到的据点 |
 | --- | --- |
-| **Espetro** | 装载地图目录；提供 `EsConfig` 绝对路径 + 本局种子；阵营/编制/兵力/阶段机；显示名 |
-| **ESPoints** | 读 `CapturePoints.json` / `TacticalMap.json`；AAS/RAAS 解析与选路；占点运行时；战术地图/标点/火炮 |
+| RAAS 开局 | 全部中立。阵营 A 从第一阶段推进，阵营 B 从最后阶段反向推进。前线白旗可占领，地图只显示白旗。 |
+| RAAS 同阶段有两个点，己方只拿下一处 | 白旗可继续占领。己方已占点只有进入敌方可攻阶段时才显示盾。 |
+| RAAS 推进或回退 | 可攻敌占点显示剑，受威胁的己占点显示盾，可占白旗继续显示白旗。已探明且不在交战前线的据点在旗面上显示锁。 |
+| RAAS 前线相遇、交叉或回退 | 各队保留本局已探明阶段的实时状态。占齐己方前线才探明下一阶段，双方分别累计。未探明据点的变化对该队静音，首次探明时也不补播。 |
+| AAS 当前批次 | 待夺点对攻方显示进攻、对守方显示防守。攻方已拿下的点对双方锁定，即使同批还有其它目标。 |
+| AAS 其它批次 | 守方可看计划内各点，攻方可看已完成批次和当前批次。可见的非当前批次显示锁。 |
 
-仅两种模式：`AAS`、`RAAS`（`RANDOM` 已移除）。
+剑盾叠在旗面中央，同时最多一剑一盾。同阶段有多个同类交锋目标时，按据点字母顺序选择第一个画标，其他目标仍可正常争夺并显示进点 HUD。地图只连接相邻可见阶段，避免同阶段并列据点被串成先后顺序。当前据点 HUD 在可占白旗和交锋点内均可显示，适用于 RAAS 后续阶段。行动中重新打开总览或补发同步包时，同样按阵营过滤。
 
-## Espetro 侧流程
+RAAS 双方起始兵力都读取地图 `game.json` 的 `troops.initial_attack`。双方载具首次部署都读取各自编制、车型和车槽的攻方延迟，车辆在各自阵营的出生点刷新。AAS 分别使用攻守配置。
 
-1. `ESPointsMapSnapshot.load` 读取战术地图与 **原始** `CapturePoints.json`（不选路）。
-2. `ActiveMapConfig.forRound(seed)` 只盖章本局种子。
-3. `BattlefieldContext.activate` 发布 `BattlefieldLifecycleEvent.Activated`，快照带 `esConfigPath` + `objectiveSeed`。
-4. ESPoints 自读 EsConfig 后调用 `EspetroAPI.setResolvedObjectiveMode`，客户端经 `GamePhaseSync` 刷新。
+在 `Points/*.json` 的顶层可分别设置 `neutralCaptureReinforcement`（本局首次占领白旗）和 `enemyCaptureReinforcement`（从敌方手中夺取）。两者接受非负整数，0 表示该类占领不加票。各队使用相同数值。只降旗不发票；原持有方重新升回自己的旗也不发票。
 
-## 显示名
+未显式配置时，以本预设的 AAS 进攻奖励 `attackBatchCompletionReinforcement` 为基准，兼容其原有别名。只有旧 `captureReinforcement` 时以它为基准，均缺省时基准为 200。敌点按全额，白点按半额向下取整。
 
-- AAS：进攻方 / 防守方
-- RAAS：阵营A / 阵营B
-- 队伍 id 始终 `ATTACK` / `DEFEND`
+RAAS 取得全部争夺点并连续保持 20 个服务器 tick 后，开始按配置扣减对方兵力；全占中断或换方后重新计时。
 
-## 兼容
+## 更新与验收
 
-- 没有 `objectiveMode` 的旧地图等同于 AAS。
-- 配置里写 `RANDOM` 会在加载期失败，请改成显式 `AAS` 或 `RAAS`。
+Espetro 网络协议为 1.44，ESPoints 据点协议为 25（增加可占领白旗状态），服务端和客户端需配套更新 Espetro、ESPoints。Espetro 负责投票、地图目录和本局种子；ESPoints 负责抽点、占领、按阵营同步和地图绘制。
 
-详见 `IdeaProjects/espetro-HCR/docs/RAAS_ESPOINTS.md`。
+两个模组的 Forge JAR 均已构建。本次前线显示与部署修正通过 Espetro 3 项定向测试、ESPoints 111 项全量测试。此前分票板改动已通过 Espetro 13 项定向测试。ESPoints 改动位于从 main 创建的 codex/map-mode-vote 工作树。
+
+离线回归覆盖地图模式发现、投票包往返、不同种子的预设抽取、双方的攻守角标、同阶段多点、前线交叉和后续阶段 HUD。实际联机验收可用两名不同阵营的玩家：先对同一地图分投两种模式并改票，再进入 RAAS 分别打开战术地图，推进至中段后核对双方的进攻、防守和锁定标识。此次未执行双客户端实战。

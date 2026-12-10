@@ -3791,7 +3791,7 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         String[] lines = switch (activeMapTool) {
             case 0 -> {
                 var radius = org.espetro.logistics.LogisticsConfig.get();
-                yield new String[] {String.valueOf(ClientGameState.getCurrentMapFolder()),
+                yield new String[] {String.valueOf(ClientGameState.getCurrentMapLabel()),
                     ClientGameState.getObjectiveMode() + "  ·  " + EspetroAuiWidgets.teamName(team),
                     "FOB 排除半径  " + Math.round(radius.radioExclusionRadius) + " 格",
                     "FOB 施工半径  " + Math.round(radius.radioBuildRadius) + " 格"};
@@ -3867,7 +3867,9 @@ public class UnifiedDeployScreen extends EspetroMenuScreen {
         drawPanelIcon(graphics, "ticket", this.width / 2 - 6, 7, 6);
         drawPanelIcon(graphics, "clock", this.width / 2 - 6, 16, 6);
         String mode = devPreview == null ? ClientGameState.getObjectiveMode() : "AAS";
-        String map = devPreview == null ? ClientGameState.getCurrentMapFolder() : TacticalPanelDevPreview.MAP_NAME;
+        // 右上角标题：优先地图显示名（如「萧风谷」），缺失时回退地图目录名。
+        String map = devPreview == null
+            ? ClientGameState.getCurrentMapLabel() : TacticalPanelDevPreview.MAP_NAME;
         if (map != null) graphics.drawString(Minecraft.getInstance().font, map,
             Math.max(this.width / 2 + 34, this.width - Minecraft.getInstance().font.width(map) - 8),
             6, UiTheme.TEXT, false);

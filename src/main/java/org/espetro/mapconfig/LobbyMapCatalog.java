@@ -75,7 +75,8 @@ public final class LobbyMapCatalog {
                         if (root.has("modes") && root.get("modes").isJsonArray()) {
                             for (var entry : root.getAsJsonArray("modes")) add(routes, name, entry.getAsString(), root);
                         } else {
-                            add(routes, name, root.has("raas") ? "RAAS" : "AAS", root);
+                            String inferred = ESPointsMapSnapshot.readConfiguredMode(root);
+                            add(routes, name, inferred, root);
                         }
                     } catch (IOException | RuntimeException ignored) {
                         // Skip malformed presets without invalidating the other routes.
@@ -97,15 +98,23 @@ public final class LobbyMapCatalog {
     }
 
     private static void add(List<Route> routes, String name, String mode, JsonObject root) {
-        if ("RAAS".equalsIgnoreCase(mode) && root.has("raas")) {
-            var raas = root.getAsJsonObject("raas");
+        String normalizedMode = mode == null ? "AAS" : mode.trim().toUpperCase(java.util.Locale.ROOT);
+        boolean isRaasLike = "RAAS".equals(normalizedMode) || "SEED".equals(normalizedMode);
+        JsonObject laneContainer = null;
+        if (isRaasLike && root.has("raas") && root.get("raas").isJsonObject()) {
+            laneContainer = root.getAsJsonObject("raas");
+        } else if ("SEED".equals(normalizedMode) && root.has("seed") && root.get("seed").isJsonObject()
+            && root.getAsJsonObject("seed").has("lanes")) {
+            laneContainer = root.getAsJsonObject("seed");
+        }
+        if (laneContainer != null) {
             var pool = new java.util.HashMap<String, JsonObject>();
-            for (var raw : raas.getAsJsonArray("points")) {
+            for (var raw : laneContainer.getAsJsonArray("points")) {
                 var point = raw.getAsJsonObject();
                 pool.put(point.get("id").getAsString(), point);
             }
             var lanes = new ArrayList<Route>();
-            for (var raw : raas.getAsJsonArray("lanes")) {
+            for (var raw : laneContainer.getAsJsonArray("lanes")) {
                 var lane = raw.getAsJsonObject();
                 var points = new ArrayList<Point>();
                 int stage = 0;
@@ -118,7 +127,7 @@ public final class LobbyMapCatalog {
                     }
                 }
                 if (!points.isEmpty()) lanes.add(new Route(name + " · " + lane.get("id").getAsString(),
-                    "RAAS", name, List.copyOf(points)));
+                    normalizedMode, name, List.copyOf(points)));
             }
             routes.addAll(lanes);
             return;
@@ -131,14 +140,32 @@ public final class LobbyMapCatalog {
             }
             points.sort(Comparator.comparingInt(Point::stage));
         }
-        if ("AAS".equalsIgnoreCase(mode) && !points.isEmpty()) routes.add(new Route(name, "AAS", name, List.copyOf(points)));
+        if (ESPointsMapSnapshot.isKnownMode(normalizedMode) && !points.isEmpty()) {
+            routes.add(new Route(name, normalizedMode, name, List.copyOf(points)));
+        }
     }
 
     private static Point point(JsonObject point, int stage, String fallback) {
-        var a = point.getAsJsonObject("pos1");
-        var b = point.getAsJsonObject("pos2");
+        double ax, az, bx, bz;
+        if (point.get("pos1").isJsonArray()) {
+            var a = point.getAsJsonArray("pos1");
+            ax = a.get(0).getAsDouble();
+            az = a.get(2).getAsDouble();
+        } else {
+            var a = point.getAsJsonObject("pos1");
+            ax = a.get("x").getAsDouble();
+            az = a.get("z").getAsDouble();
+        }
+        if (point.get("pos2").isJsonArray()) {
+            var b = point.getAsJsonArray("pos2");
+            bx = b.get(0).getAsDouble();
+            bz = b.get(2).getAsDouble();
+        } else {
+            var b = point.getAsJsonObject("pos2");
+            bx = b.get("x").getAsDouble();
+            bz = b.get("z").getAsDouble();
+        }
         return new Point(point.has("name") ? point.get("name").getAsString() : fallback, stage,
-            (a.get("x").getAsDouble() + b.get("x").getAsDouble()) * .5,
-            (a.get("z").getAsDouble() + b.get("z").getAsDouble()) * .5);
+            (ax + bx) * .5, (az + bz) * .5);
     }
 }

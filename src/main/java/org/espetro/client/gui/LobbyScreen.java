@@ -1840,7 +1840,8 @@ public final class LobbyScreen extends EspetroMenuScreen {
                     int px = axis(point.x(), bounds.minX(), bounds.maxX(), x, w);
                     int py = axis(point.z(), bounds.minZ(), bounds.maxZ(), y, h);
                     if (previousX >= 0 && route.mode().equals("AAS")) line(gui, previousX, previousY, px, py, tint);
-                    marker(gui, px, py, route.mode().equals("RAAS") ? point.stage() + " · " + point.name() : point.name(), tint,
+                    marker(gui, px, py, org.espetro.team.TeamDisplayNames.isSymmetricMode(route.mode())
+                        ? point.stage() + " · " + point.name() : point.name(), tint,
                         left, left + viewportW, top);
                     previousX = px;
                     previousY = py;

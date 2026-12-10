@@ -46,6 +46,7 @@ public final class MapEditCommands {
             .then(Commands.literal("edit")
                 .then(pointNode())
                 .then(spawnNode())
+                .then(seedSpawnNode())
                 .then(vehNode())
                 .then(captureNode())
                 .then(Commands.literal("configsave")
@@ -303,6 +304,76 @@ public final class MapEditCommands {
     }
 
     // ------------------------------------------------------------------
+    // seedspawn（SEED 预设独立主基地，不改动 EsConfig/spawn_points.json）
+    // ------------------------------------------------------------------
+
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> seedSpawnNode() {
+        return Commands.literal("seedspawn")
+            .then(Commands.literal("attack")
+                .executes(ctx -> setSeedSpawn(ctx.getSource(), Side.ATTACK)))
+            .then(Commands.literal("defend")
+                .executes(ctx -> setSeedSpawn(ctx.getSource(), Side.DEFEND)))
+            .then(Commands.literal("show")
+                .executes(ctx -> showSeedSpawn(ctx.getSource())))
+            .then(Commands.literal("status")
+                .executes(ctx -> showSeedSpawn(ctx.getSource())))
+            .then(Commands.literal("clear")
+                .executes(ctx -> clearSeedSpawn(ctx.getSource())));
+    }
+
+    private static int setSeedSpawn(CommandSourceStack source, Side side) {
+        MapEditDraft draft = MapEditManager.getInstance().requireDraft(source);
+        if (draft == null) {
+            return 0;
+        }
+        if (!draft.isSeedPresetTarget() && MapEditDraft.LEGACY_TARGET.equalsIgnoreCase(draft.captureTarget())) {
+            source.sendSystemMessage(Component.literal(
+                "§c当前写入目标是 legacy（非 SEED 预设）。请先执行 §f/espetro edit capture newseed <预设名> §c或切换到 SEED 预设。"));
+            return 0;
+        }
+        Vec3 pos = source.getPosition();
+        float yaw = source.getRotation().y;
+        Spot spot = new Spot(pos.x, pos.y, pos.z, MapEditDraft.snapYaw(yaw));
+        draft.setSeedSpawn(side, spot);
+        String camp = side == Side.ATTACK ? "阵营A (ATTACK)" : "阵营B (DEFEND)";
+        source.sendSystemMessage(Component.literal("§a已设置 SEED 独立主基地 §f" + camp + "§a：§f" + spot.describe()
+            + " §7（仅写入 " + draft.captureTarget() + "，不改默认主基地）"));
+        return 1;
+    }
+
+    private static int showSeedSpawn(CommandSourceStack source) {
+        MapEditDraft draft = MapEditManager.getInstance().requireDraft(source);
+        if (draft == null) {
+            return 0;
+        }
+        ServerLevel level = source.getEntity() instanceof ServerPlayer player ? player.serverLevel() : null;
+        source.sendSystemMessage(Component.literal("§6[SEED 独立主基地] §7目标：§f" + draft.captureTarget()));
+        for (Side side : Side.values()) {
+            Spot spot = draft.seedSpawn(side);
+            String camp = side == Side.ATTACK ? "阵营A (ATTACK)" : "阵营B (DEFEND)";
+            if (spot == null) {
+                source.sendSystemMessage(Component.literal("§7" + camp + "：§e未单独配置（沿用默认主基地）"));
+                continue;
+            }
+            source.sendSystemMessage(Component.literal("§7" + camp + "：§f" + spot.describe()));
+            if (level != null) {
+                MapEditPreview.spawn(level, side, spot);
+            }
+        }
+        return 1;
+    }
+
+    private static int clearSeedSpawn(CommandSourceStack source) {
+        MapEditDraft draft = MapEditManager.getInstance().requireDraft(source);
+        if (draft == null) {
+            return 0;
+        }
+        draft.clearSeedSpawns();
+        source.sendSystemMessage(Component.literal("§e已清除 SEED 独立主基地配置（保存后将沿用地图默认主基地）。"));
+        return 1;
+    }
+
+    // ------------------------------------------------------------------
     // veh
     // ------------------------------------------------------------------
 
@@ -478,6 +549,10 @@ public final class MapEditCommands {
     private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> captureNode() {
         return Commands.literal("capture")
             .then(Commands.literal("list").executes(ctx -> captureList(ctx.getSource())))
+            .then(Commands.literal("newseed")
+                .then(Commands.argument("name", StringArgumentType.word())
+                    .executes(ctx -> captureNewSeed(ctx.getSource(),
+                        StringArgumentType.getString(ctx, "name")))))
             .then(Commands.literal("target")
                 .then(Commands.argument("target", StringArgumentType.greedyString())
                     .suggests((ctx, builder) -> {
@@ -488,6 +563,34 @@ public final class MapEditCommands {
                     })
                     .executes(ctx -> captureTarget(ctx.getSource(),
                         StringArgumentType.getString(ctx, "target")))));
+    }
+
+    private static int captureNewSeed(CommandSourceStack source, String rawName) {
+        MapEditDraft draft = MapEditManager.getInstance().requireDraft(source);
+        if (draft == null) {
+            return 0;
+        }
+        String target = MapEditConfigWriter.normalizeNewSeedTarget(rawName);
+        if (target == null) {
+            source.sendSystemMessage(Component.literal(
+                "§c预设名非法：仅允许英文字母、数字、下划线、短横线和点（例如 seed_center）。"));
+            return 0;
+        }
+        ActiveMapConfig map = MapEditManager.getInstance().currentMap();
+        if (map != null && map.esConfigDir != null) {
+            Path existing = MapEditConfigWriter.resolveCapturePath(map.esConfigDir, target);
+            if (existing != null && java.nio.file.Files.isRegularFile(existing)) {
+                source.sendSystemMessage(Component.literal(
+                    "§c预设 §f" + target + " §c已存在；如需修改它，请用 §f/espetro edit capture target " + target));
+                return 0;
+            }
+        }
+        draft.beginNewSeedPreset(target);
+        source.sendSystemMessage(Component.literal("§a已新建并切换到 SEED 点位预设：§f" + target + " §7（已清空旧据点草稿）"));
+        source.sendSystemMessage(Component.literal(
+            "§7下一步：用 §f/espetro edit point corner <A/B/...> §7与 §fapply <名> <阶段> §7圈据点，"
+                + "用 §f/espetro edit seedspawn attack|defend §7设独立主基地，最后 §f/espetro edit configsave §7保存。"));
+        return 1;
     }
 
     private static int captureList(CommandSourceStack source) {
@@ -520,8 +623,15 @@ public final class MapEditCommands {
                 + "§c。可选：" + String.join(", ", available)));
             return 0;
         }
-        draft.setCaptureTarget(match);
-        source.sendSystemMessage(Component.literal("§a据点写入目标已切换为：§f" + match));
+        ActiveMapConfig map = MapEditManager.getInstance().currentMap();
+        if (map != null && map.esConfigDir != null) {
+            draft.loadCaptureTargetFromDisk(map.esConfigDir, match);
+        } else {
+            draft.setCaptureTarget(match);
+        }
+        source.sendSystemMessage(Component.literal("§a据点写入目标已切换为：§f" + match
+            + (draft.isSeedPresetTarget() ? " §e[SEED]" : "")
+            + " §7（已载入 " + draft.pointCount() + " 个据点）"));
         return 1;
     }
 
@@ -544,7 +654,15 @@ public final class MapEditCommands {
         source.sendSystemMessage(Component.literal("§7据点 §f" + draft.pointCount()
             + "§7，载具类型 §f" + draft.vehTypesOrdered().size()
             + "§7，载具点 §f" + draft.allVehPoints().values().stream().mapToInt(List::size).sum()
-            + "§7，写入目标 §f" + draft.captureTarget()));
+            + "§7，写入目标 §f" + draft.captureTarget()
+            + (draft.isSeedPresetTarget() ? " §e[SEED]" : "")));
+        if (draft.isSeedPresetTarget() || draft.hasSeedSpawns()) {
+            Spot sa = draft.seedSpawn(Side.ATTACK);
+            Spot sb = draft.seedSpawn(Side.DEFEND);
+            source.sendSystemMessage(Component.literal("§7SEED独立主基地：A=§f"
+                + (sa == null ? "沿用默认" : sa.describe())
+                + " §7| B=§f" + (sb == null ? "沿用默认" : sb.describe())));
+        }
         List<String> problems = draft.problems();
         if (!problems.isEmpty()) {
             source.sendSystemMessage(Component.literal("§c保存前必须解决："));

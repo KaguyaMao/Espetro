@@ -53,6 +53,8 @@ public final class GameSettingsSnapshot {
     public final String mapSize;
     /** 地图环境标签：{@code normal}（普通）或 {@code desert}（沙漠），决定载具出生皮肤。 */
     public final String environment;
+    /** 敌方主基地禁区警告配置（支持每张地图单独配置，SEED 模式可在点位中覆盖）。 */
+    public final MainBaseRestrictedZoneConfig mainBaseRestrictedZone;
 
     public GameSettingsSnapshot(
         int teamSelectSeconds,
@@ -91,6 +93,59 @@ public final class GameSettingsSnapshot {
         String mapSize,
         String environment
     ) {
+        this(teamSelectSeconds, deployTimeoutSeconds, deployWarningSeconds,
+            defendCommanderVoteSeconds, attackCommanderVoteSeconds,
+            defendFactionSelectSeconds, attackFactionSelectSeconds,
+            factionPoolSize, factionRevealSeconds, factionLockRevealSeconds,
+            roundEndSeconds, respawnInvincibilityTicks, mainBaseInvulnerabilityRadius,
+            classSwitchCooldownSeconds, teammateNameTagDistance, waitingY,
+            initialAttackTroops, initialDefendTroops, commanderDeathPenalty,
+            playerStamina, sprintCostPerSecond, jumpCost,
+            regenDelaySeconds, regenPerSecond, fullRecoverySeconds,
+            impeachmentVoteSeconds, impeachmentCooldownSeconds, commanderVacancySeconds,
+            battleTimeoutSeconds, deprecatedRequiredPlayersPresent, deprecatedTutorialPresent,
+            mainBaseBarrierRadius, mainBaseBarrierHeight, mapSize, environment,
+            MainBaseRestrictedZoneConfig.defaults());
+    }
+
+    public GameSettingsSnapshot(
+        int teamSelectSeconds,
+        int deployTimeoutSeconds,
+        int deployWarningSeconds,
+        int defendCommanderVoteSeconds,
+        int attackCommanderVoteSeconds,
+        int defendFactionSelectSeconds,
+        int attackFactionSelectSeconds,
+        int factionPoolSize,
+        int factionRevealSeconds,
+        int factionLockRevealSeconds,
+        int roundEndSeconds,
+        int respawnInvincibilityTicks,
+        double mainBaseInvulnerabilityRadius,
+        int classSwitchCooldownSeconds,
+        double teammateNameTagDistance,
+        double waitingY,
+        int initialAttackTroops,
+        int initialDefendTroops,
+        int commanderDeathPenalty,
+        int playerStamina,
+        int sprintCostPerSecond,
+        int jumpCost,
+        int regenDelaySeconds,
+        int regenPerSecond,
+        int fullRecoverySeconds,
+        int impeachmentVoteSeconds,
+        int impeachmentCooldownSeconds,
+        int commanderVacancySeconds,
+        int battleTimeoutSeconds,
+        boolean deprecatedRequiredPlayersPresent,
+        boolean deprecatedTutorialPresent,
+        double mainBaseBarrierRadius,
+        int mainBaseBarrierHeight,
+        String mapSize,
+        String environment,
+        MainBaseRestrictedZoneConfig mainBaseRestrictedZone
+    ) {
         this.teamSelectSeconds = teamSelectSeconds;
         this.deployTimeoutSeconds = deployTimeoutSeconds;
         this.deployWarningSeconds = deployWarningSeconds;
@@ -126,6 +181,27 @@ public final class GameSettingsSnapshot {
         this.mainBaseBarrierHeight = mainBaseBarrierHeight;
         this.mapSize = normalizeMapSize(mapSize);
         this.environment = normalizeEnvironment(environment);
+        this.mainBaseRestrictedZone = mainBaseRestrictedZone == null
+            ? MainBaseRestrictedZoneConfig.defaults() : mainBaseRestrictedZone;
+    }
+
+    public GameSettingsSnapshot withMainBaseRestrictedZone(MainBaseRestrictedZoneConfig override) {
+        if (override == null) {
+            return this;
+        }
+        return new GameSettingsSnapshot(
+            teamSelectSeconds, deployTimeoutSeconds, deployWarningSeconds,
+            defendCommanderVoteSeconds, attackCommanderVoteSeconds,
+            defendFactionSelectSeconds, attackFactionSelectSeconds,
+            factionPoolSize, factionRevealSeconds, factionLockRevealSeconds,
+            roundEndSeconds, respawnInvincibilityTicks, mainBaseInvulnerabilityRadius,
+            classSwitchCooldownSeconds, teammateNameTagDistance, waitingY,
+            initialAttackTroops, initialDefendTroops, commanderDeathPenalty,
+            playerStamina, sprintCostPerSecond, jumpCost,
+            regenDelaySeconds, regenPerSecond, fullRecoverySeconds,
+            impeachmentVoteSeconds, impeachmentCooldownSeconds, commanderVacancySeconds,
+            battleTimeoutSeconds, deprecatedRequiredPlayersPresent, deprecatedTutorialPresent,
+            mainBaseBarrierRadius, mainBaseBarrierHeight, mapSize, environment, override);
     }
 
     public static String normalizeMapSize(String raw) {
@@ -261,6 +337,8 @@ public final class GameSettingsSnapshot {
             deprecatedTutorial = true;
         }
 
+        MainBaseRestrictedZoneConfig restrictedZone = MainBaseRestrictedZoneConfig.parseFromGameJson(root);
+
         return new GameSettingsSnapshot(
             Math.max(1, teamSelect),
             Math.max(1, deployTimeout),
@@ -296,7 +374,8 @@ public final class GameSettingsSnapshot {
             Math.max(0.0, mainBaseBarrierRadius),
             Math.max(1, mainBaseBarrierHeight),
             mapSize,
-            environment
+            environment,
+            restrictedZone
         );
     }
 

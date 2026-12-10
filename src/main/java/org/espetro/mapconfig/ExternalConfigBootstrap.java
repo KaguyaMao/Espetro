@@ -352,6 +352,19 @@ public final class ExternalConfigBootstrap {
             "impeachment_vote_seconds": 60,
             "impeachment_cooldown_seconds": 600,
             "commander_vacancy_seconds": 180
+          },
+          "main_base_restricted_zone": {
+            "enabled": true,
+            "radius": 300.0,
+            "check_ticks": 10,
+            "title_ticks": 20,
+            "glow_ticks": 60,
+            "blindness_level": 0,
+            "slowness_level": 1,
+            "punish_ticks": 60,
+            "damage_per_check": 0.0,
+            "title": "§c§l请回到正常作战区域内",
+            "subtitle": "§e你已进入敌方主基地禁区"
           }
         }
         """;

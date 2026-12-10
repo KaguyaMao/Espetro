@@ -495,6 +495,10 @@ public class VehicleManager {
 
     private void processAutoRespawns() {
         if (autoRespawnQueue.isEmpty()) return;
+        if (org.espetro.team.TeamDisplayNames.isVehicleDisabled()) {
+            autoRespawnQueue.clear();
+            return;
+        }
         GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
         if (phase != GamePhase.DEPLOYING && phase != GamePhase.BATTLE) return;
         MinecraftServer server = Espetro.getServer();
@@ -644,6 +648,9 @@ public class VehicleManager {
         if (commander == null) {
             return "§c无效的部署者！";
         }
+        if (org.espetro.team.TeamDisplayNames.isVehicleDisabled()) {
+            return "§c火力侦察（SEED）模式禁用所有载具！";
+        }
         GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
         if (phase != GamePhase.DEPLOYING && phase != GamePhase.BATTLE) {
             return "§c只能在部署或战斗阶段部署载具！";
@@ -768,6 +775,11 @@ public class VehicleManager {
             return 0;
         }
         initialDeploymentLevel = level;
+        if (org.espetro.team.TeamDisplayNames.isVehicleDisabled()) {
+            Espetro.LOGGER.info("火力侦察（SEED）模式跳过初始载具部署: team={}, faction={}",
+                normalizedTeam, factionId);
+            return 0;
+        }
 
         Map<String, VehicleConfig.VehicleTypeConfig> configs = VehicleConfig.getFactionVehicles(factionId);
         if (configs.isEmpty()) {
@@ -1077,15 +1089,18 @@ public class VehicleManager {
         } catch (Exception e) {
             Espetro.LOGGER.error("预放原部署点无限弹药箱失败", e);
         }
+        boolean vehiclesDisabled = org.espetro.team.TeamDisplayNames.isVehicleDisabled();
         int mainBaseStations = 0;
-        try {
-            mainBaseStations = spawnMainBaseSupplyStations(level);
-            Espetro.LOGGER.info("主重生点弹药补给站: {} 个", mainBaseStations);
-        } catch (Exception e) {
-            Espetro.LOGGER.error("生成主重生点弹药补给站失败", e);
+        if (!vehiclesDisabled) {
+            try {
+                mainBaseStations = spawnMainBaseSupplyStations(level);
+                Espetro.LOGGER.info("主重生点弹药补给站: {} 个", mainBaseStations);
+            } catch (Exception e) {
+                Espetro.LOGGER.error("生成主重生点弹药补给站失败", e);
+            }
         }
 
-        if (deployStations >= expected && mainBaseStations >= expected) {
+        if (deployStations >= expected && (vehiclesDisabled || mainBaseStations >= expected)) {
             deferredSupplyPlacementDone = true;
             deferredSupplyPlacementPending = false;
             Espetro.LOGGER.info("部署点弹药箱/主重生点补给站放置完成: 弹药箱 {} 个, 补给站 {} 个",
@@ -2324,6 +2339,9 @@ public class VehicleManager {
      * Idempotent: clears existing pad stations in this level first.
      */
     public int spawnPadSupplyStations(ServerLevel level, @Nullable VehSpawnSnapshot spawn) {
+        if (org.espetro.team.TeamDisplayNames.isVehicleDisabled()) {
+            return 0;
+        }
         if (level == null || spawn == null || !spawn.isValid()) {
             return 0;
         }
@@ -2358,6 +2376,9 @@ public class VehicleManager {
      * 抢滩前哨载具点解锁后，为这些点补上载具坑补给站（只补该阵营一侧）。
      */
     public int spawnOutpostSupplyStations(ServerLevel level, String team) {
+        if (org.espetro.team.TeamDisplayNames.isVehicleDisabled()) {
+            return 0;
+        }
         if (level == null || team == null) return 0;
         EntityType<?> stationType = BuiltInRegistries.ENTITY_TYPE
             .getOptional(SUPPLY_STATION_ID).orElse(null);

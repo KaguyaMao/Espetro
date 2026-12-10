@@ -142,6 +142,8 @@ public class ClientPacketHandlers {
     public static void handleMapReveal(org.espetro.network.MapRevealPacket packet) {
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         if (mc.player == null) return;
+        // 揭晓页已带显示名：顺手缓存，供战术面板标题使用（后续阶段同步会覆盖）。
+        org.espetro.client.gui.ClientGameState.setCurrentMapDisplayName(packet.getMapDisplayName());
         org.espetro.client.aui.AuiScreen.openWithFade(
             new org.espetro.client.gui.MapRevealScreen(
                 packet.getMapDisplayName(), packet.getMapFolder(), packet.getDurationSeconds()),
@@ -221,7 +223,13 @@ public class ClientPacketHandlers {
     }
 
     public static void handleGamePhase(String phaseName, String mapFolder, String objectiveMode) {
+        handleGamePhase(phaseName, mapFolder, objectiveMode, "");
+    }
+
+    public static void handleGamePhase(String phaseName, String mapFolder, String objectiveMode,
+                                       String mapDisplayName) {
         org.espetro.client.gui.ClientGameState.setCurrentMapFolder(mapFolder);
+        org.espetro.client.gui.ClientGameState.setCurrentMapDisplayName(mapDisplayName);
         org.espetro.client.gui.ClientGameState.setObjectiveMode(objectiveMode);
         try {
             GamePhase phase = GamePhase.valueOf(phaseName);
@@ -372,6 +380,7 @@ public class ClientPacketHandlers {
     public static void handleGameStateResponse(org.espetro.network.GameStateResponsePacket packet) {
         // 更新客户端游戏状态
         org.espetro.client.gui.ClientGameState.setCurrentMapFolder(packet.getMapFolder());
+        org.espetro.client.gui.ClientGameState.setCurrentMapDisplayName(packet.getMapDisplayName());
         org.espetro.client.gui.ClientGameState.setObjectiveMode(packet.getObjectiveMode());
         try {
             org.espetro.client.gui.ClientGameState.setCurrentPhase(

@@ -27,6 +27,8 @@ public final class OutpostSupplyHud {
     private static int radioHealth;
     private static int radioMaxHealth = 1;
     private static int ammunition;
+    private static String ammoText = "0";
+    private static String constructionText = "0";
     private static int construction;
     private static boolean habEnabled;
     private static OutpostSupplyElement activeElement;
@@ -46,8 +48,12 @@ public final class OutpostSupplyHud {
         inRange = true;
         radioHealth = Math.max(0, packet.getRadioHealth());
         radioMaxHealth = Math.max(1, packet.getRadioMaxHealth());
-        ammunition = Math.max(0, packet.getAmmunition());
-        construction = Math.max(0, packet.getConstruction());
+        int nextAmmo = Math.max(0, packet.getAmmunition());
+        int nextConstruction = Math.max(0, packet.getConstruction());
+        if (ammunition != nextAmmo) ammoText = Integer.toString(nextAmmo);
+        if (construction != nextConstruction) constructionText = Integer.toString(nextConstruction);
+        ammunition = nextAmmo;
+        construction = nextConstruction;
         habEnabled = packet.isHabEnabled();
         applyState();
     }
@@ -70,6 +76,10 @@ public final class OutpostSupplyHud {
     }
 
     private static final class OutpostSupplyElement extends GuiElement {
+
+        private String lastStatus;
+        private int statusWidth;
+        private int textRevision;
 
         private OutpostSupplyElement() {
             super(HUD_X, HUD_Y, PANEL_WIDTH, PANEL_HEIGHT);
@@ -113,13 +123,13 @@ public final class OutpostSupplyHud {
             // 弹药 / 建材存量行（数值用标题字号 + 投影）。
             int supplyY = by + 24;
             SupplyIcons.ammunition(graphics, bx + PAD, supplyY, SUPPLY_ICON_SIZE);
-            UiPaint.textScaled(graphics, Integer.toString(ammunition),
+            UiPaint.textScaled(graphics, ammoText,
                 bx + PAD + SUPPLY_ICON_SIZE + 4, supplyY, UiTheme.TEXT,
                 UiTheme.TYPE_HEADING, true);
 
             int constructionIconX = bx + 78;
             SupplyIcons.construction(graphics, constructionIconX, supplyY, SUPPLY_ICON_SIZE);
-            UiPaint.textScaled(graphics, Integer.toString(construction),
+            UiPaint.textScaled(graphics, constructionText,
                 constructionIconX + SUPPLY_ICON_SIZE + 4, supplyY, UiTheme.TEXT,
                 UiTheme.TYPE_HEADING, true);
 
@@ -128,8 +138,12 @@ public final class OutpostSupplyHud {
             int accent = habEnabled ? UiTheme.POSITIVE : UiTheme.NEGATIVE;
             int pillX = bx + PAD;
             int pillY = by + 38;
-            int pillW = Minecraft.getInstance().font.width(status) + 12;
-            UiPaint.pill(graphics, pillX, pillY, pillW, STATUS_PILL_HEIGHT,
+            if (!status.equals(lastStatus) || textRevision != HudTextMetrics.revision()) {
+                statusWidth = Minecraft.getInstance().font.width(status) + 12;
+                lastStatus = status;
+                textRevision = HudTextMetrics.revision();
+            }
+            UiPaint.pill(graphics, pillX, pillY, statusWidth, STATUS_PILL_HEIGHT,
                 UiTheme.alpha(accent, 0.16f));
             UiPaint.text(graphics, status, pillX + 6, pillY + 1, accent);
 

@@ -508,34 +508,40 @@ public final class VehicleWheelController {
         resetSent = false;
     }
 
-    private static boolean isInteractKeyDown(long window) {
-        try {
-            Class<?> keys = Class.forName("com.atsuishio.superbwarfare.init.ModKeyMappings");
-            Object mapping = keys.getField("INTERACT").get(null);
-            if (mapping instanceof net.minecraft.client.KeyMapping keyMapping) {
-                return keyMapping.isDown();
+    private static final class InteractionBinding {
+        static final net.minecraft.client.KeyMapping mapping = resolve();
+        static com.mojang.blaze3d.platform.InputConstants.Key key;
+        static net.minecraftforge.client.settings.KeyModifier modifier;
+        static int revision = -1;
+        static String label = "F";
+
+        private static net.minecraft.client.KeyMapping resolve() {
+            try {
+                Object value = Class.forName("com.atsuishio.superbwarfare.init.ModKeyMappings").getField("INTERACT").get(null);
+                return value instanceof net.minecraft.client.KeyMapping mapping ? mapping : null;
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
             }
-        } catch (Throwable ignored) {
-            // fall through
         }
-        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_F) == GLFW.GLFW_PRESS;
     }
 
-    /** 载具交互键的本地化名称（默认 F），用于准心提示文案。 */
+    private static boolean isInteractKeyDown(long window) {
+        var mapping = InteractionBinding.mapping;
+        return mapping != null ? mapping.isDown() : GLFW.glfwGetKey(window, GLFW.GLFW_KEY_F) == GLFW.GLFW_PRESS;
+    }
+
     public static String interactKeyName() {
-        try {
-            Class<?> keys = Class.forName("com.atsuishio.superbwarfare.init.ModKeyMappings");
-            Object mapping = keys.getField("INTERACT").get(null);
-            if (mapping instanceof net.minecraft.client.KeyMapping keyMapping) {
-                String name = keyMapping.getTranslatedKeyMessage().getString();
-                if (name != null && !name.isBlank()) {
-                    return name;
-                }
-            }
-        } catch (Throwable ignored) {
-            // fall through
+        var mapping = InteractionBinding.mapping;
+        if (mapping == null) return "F";
+        if (InteractionBinding.key != mapping.getKey() || InteractionBinding.modifier != mapping.getKeyModifier()
+                || InteractionBinding.revision != HudTextMetrics.revision()) {
+            InteractionBinding.key = mapping.getKey();
+            InteractionBinding.modifier = mapping.getKeyModifier();
+            InteractionBinding.revision = HudTextMetrics.revision();
+            String name = mapping.getTranslatedKeyMessage().getString();
+            InteractionBinding.label = name.isBlank() ? "F" : name;
         }
-        return "F";
+        return InteractionBinding.label;
     }
 
     private static ResourceLocation vehicleIcon(String name) {

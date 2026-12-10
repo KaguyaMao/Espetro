@@ -9,7 +9,9 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.server.ServerLifecycleHooks;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import org.espetro.Espetro;
+import org.espetro.mapconfig.BattlefieldContext;
 import org.espetro.team.GamePhase;
+import org.espetro.team.TeamDisplayNames;
 import org.espetro.team.GameStateManager;
 import org.espetro.team.TeamManager;
 
@@ -21,7 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 部署阶段禁止发动载具——**只锁进攻方**，防守方在部署阶段可以正常发动（提前布置防空/装填）。
+ * 部署阶段引擎限制：RAAS 锁双方，AAS 锁进攻方。
  *
  * <p>队伍判定走计分板（{@code TeamManager.isInAttackTeam}），未选队的玩家不受限；
  * 一旦进入战斗阶段（非 {@link GamePhase#DEPLOYING}）整段逻辑不生效。</p>
@@ -78,19 +80,24 @@ public final class EngineStartGate {
         if (server == null) {
             return;
         }
+        boolean symmetric = TeamDisplayNames.isSymmetricMode(BattlefieldContext.getObjectiveMode());
         long now = server.getTickCount();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            // 只有进攻方在部署阶段被锁；防守方本来就该能提前把车打着准备防区。
-            if (!TeamManager.isInAttackTeam(server, player.getGameProfile().getName())) {
+            if (!(player.getRootVehicle() instanceof VehicleEntity vehicle)) {
                 continue;
             }
-            if (!(player.getRootVehicle() instanceof VehicleEntity vehicle)) {
+            String team = TeamManager.getPlayerTeam(server, player.getGameProfile().getName());
+            if (!blocksTeamDuringDeployment(team, symmetric)) {
                 continue;
             }
             if (blockEngine(vehicle)) {
                 notifyBlocked(player, now);
             }
         }
+    }
+
+    static boolean blocksTeamDuringDeployment(String team, boolean symmetric) {
+        return "ATTACK".equals(team) || (symmetric && "DEFEND".equals(team));
     }
 
     /** @return true 当这辆车的引擎本轮被判定为“曾经想发动” */

@@ -220,7 +220,7 @@ public class TroopCountManager {
         if (scoreboard == null) return;
 
         int initialAttack = GameConfig.getInitialAttackTroops();
-        int initialDefend = GameConfig.getInitialDefendTroops();
+        int initialDefend = RoundOpeningRules.forTeam("DEFEND", initialAttack, GameConfig.getInitialDefendTroops());
 
         Objective objective = getOrCreateObjective(scoreboard);
 

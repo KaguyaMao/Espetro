@@ -3,6 +3,7 @@ package org.espetro.audio;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import org.espetro.Espetro;
+import org.espetro.mapconfig.BattlefieldContext;
 import org.espetro.network.AudioCuePacket;
 import org.espetro.network.NetworkManager;
 import org.espetro.team.ClassCountManager;
@@ -11,6 +12,7 @@ import org.espetro.team.FactionDataLoader;
 import org.espetro.team.FactionDataProvider;
 import org.espetro.team.GamePhase;
 import org.espetro.team.GameStateManager;
+import org.espetro.team.TeamDisplayNames;
 
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -43,7 +45,7 @@ public final class FactionAudioCoordinator {
      * Accepts either ATTACK/DEFEND or Espetro's scoreboard team IDs.
      */
     public static boolean broadcastCapture(String capturingTeam) {
-        if (GameStateManager.getInstance().getCurrentPhase() != GamePhase.BATTLE) {
+        if (!canBroadcastObjectiveAudio()) {
             return false;
         }
         String normalizedCaptor = AudioCuePolicy.normalizeTeam(capturingTeam);
@@ -67,7 +69,7 @@ public final class FactionAudioCoordinator {
      */
     public static boolean broadcastNeutralized(String originalOwnerTeam,
                                                String activeAttackingTeam) {
-        if (GameStateManager.getInstance().getCurrentPhase() != GamePhase.BATTLE) {
+        if (!canBroadcastObjectiveAudio()) {
             return false;
         }
         String owner = AudioCuePolicy.normalizeTeam(originalOwnerTeam);
@@ -91,6 +93,12 @@ public final class FactionAudioCoordinator {
             if (send(player, team, cue)) sent++;
         }
         return sent > 0;
+    }
+
+    // RAAS clients derive these cues from transitions between team-filtered ESPoints snapshots.
+    private static boolean canBroadcastObjectiveAudio() {
+        return GameStateManager.getInstance().getCurrentPhase() == GamePhase.BATTLE
+            && !TeamDisplayNames.isSymmetricMode(BattlefieldContext.getObjectiveMode());
     }
 
     /** Sends one global 10% easter-egg roll to winners and defeat audio to losers. */

@@ -90,22 +90,32 @@ public final class MapEditConfigWriter {
                 return Result.fail("无法解析据点写入目标: " + draft.captureTarget());
             }
 
+            boolean seedOnlyWrite = draft.isSeedPresetTarget()
+                && !draft.isBaseSpawnModified() && !draft.isVehModified();
             String backup = null;
             if (backupRoot != null) {
+                Map<String, Path> toBackup = new java.util.LinkedHashMap<>();
+                toBackup.put("capture", captureFile);
+                if (!seedOnlyWrite || draft.isBaseSpawnModified()) {
+                    toBackup.put("spawn", esConfigDir.resolve(SPAWN_FILE));
+                }
+                if (!seedOnlyWrite || draft.isVehModified()) {
+                    toBackup.put("veh", esConfigDir.resolve(VEH_FILE));
+                }
                 backup = backupFiles(backupRoot, draft.mapFolder(), stamp,
-                    Map.of(
-                        "capture", captureFile,
-                        "spawn", esConfigDir.resolve(SPAWN_FILE),
-                        "veh", esConfigDir.resolve(VEH_FILE)),
-                    mapRoot, pointsDir);
+                    toBackup, mapRoot, pointsDir);
             }
 
             writeCapture(captureFile, draft, notes);
             written.add(captureFile.toString());
-            writeSpawn(esConfigDir.resolve(SPAWN_FILE), draft, amphibious, notes);
-            written.add(esConfigDir.resolve(SPAWN_FILE).toString());
-            writeVehSpawn(esConfigDir.resolve(VEH_FILE), draft, notes, amphibious);
-            written.add(esConfigDir.resolve(VEH_FILE).toString());
+            if (!seedOnlyWrite || draft.isBaseSpawnModified()) {
+                writeSpawn(esConfigDir.resolve(SPAWN_FILE), draft, amphibious, notes);
+                written.add(esConfigDir.resolve(SPAWN_FILE).toString());
+            }
+            if (!seedOnlyWrite || draft.isVehModified()) {
+                writeVehSpawn(esConfigDir.resolve(VEH_FILE), draft, notes, amphibious);
+                written.add(esConfigDir.resolve(VEH_FILE).toString());
+            }
 
             if (MapEditDraft.hasPresetFiles(pointsDir) && MapEditDraft.LEGACY_TARGET.equals(draft.captureTarget())) {
                 notes.add("该地图存在 Points/ 预设，线上会优先用预设；本次写入的 CapturePoints.json 可能不生效。"
@@ -141,6 +151,29 @@ public final class MapEditConfigWriter {
         return targets;
     }
 
+    /** 把管理员输入的预设名规范为 {@code Points/<name>.json}，非法返回 {@code null}。 */
+    public static @Nullable String normalizeNewSeedTarget(String rawName) {
+        if (rawName == null) {
+            return null;
+        }
+        String name = rawName.trim();
+        if (name.startsWith("Points/") || name.startsWith("Points\\")) {
+            name = name.substring("Points/".length());
+        }
+        if (name.toLowerCase(Locale.ROOT).endsWith(".json")) {
+            name = name.substring(0, name.length() - 5);
+        }
+        if (name.isEmpty() || name.contains("..") || !name.matches("[A-Za-z0-9_.\\-]+")) {
+            return null;
+        }
+        return "Points/" + name + ".json";
+    }
+
+    /** 公开路径解析，供编辑草稿切换目标时读取原预设。 */
+    public static @Nullable Path resolveCapturePath(Path esConfigDir, String target) {
+        return resolveCaptureFile(esConfigDir, target);
+    }
+
     // ------------------------------------------------------------------
     // 据点
     // ------------------------------------------------------------------
@@ -165,24 +198,92 @@ public final class MapEditConfigWriter {
 
     private static void writeCapture(Path file, MapEditDraft draft, List<String> notes) throws IOException {
         JsonObject root = readObject(file);
+        boolean created = root == null;
         if (root == null) {
             root = new JsonObject();
-            root.addProperty("endBehavior", "terminate");
-            JsonObject reinforcements = new JsonObject();
-            reinforcements.addProperty("ATTACK", 75);
-            reinforcements.addProperty("DEFEND", 350);
-            root.add("teamReinforcements", reinforcements);
-            notes.add("据点文件不存在，已按最小默认结构新建: " + file.getFileName());
+            if (draft.isSeedPresetTarget()) {
+                JsonArray modes = new JsonArray();
+                modes.add("SEED");
+                root.add("modes", modes);
+                root.addProperty("endBehavior", "terminate");
+                notes.add("已新建 SEED 预设文件: " + file.getFileName());
+            } else {
+                root.addProperty("endBehavior", "terminate");
+                JsonObject reinforcements = new JsonObject();
+                reinforcements.addProperty("ATTACK", 75);
+                reinforcements.addProperty("DEFEND", 350);
+                root.add("teamReinforcements", reinforcements);
+                notes.add("据点文件不存在，已按最小默认结构新建: " + file.getFileName());
+            }
+        } else if (draft.isSeedPresetTarget()) {
+            ensureSeedModeTag(root);
         }
         JsonArray planned = new JsonArray();
         int maxBatch = 0;
         for (PointDraft point : draft.points()) {
-            planned.add(point.toPlannedPoint());
+            JsonObject obj = point.toPlannedPoint();
+            if (draft.isSeedPresetTarget() && obj.has("name")) {
+                obj.addProperty("name", obj.get("name").getAsString().trim().toUpperCase(Locale.ROOT));
+            }
+            planned.add(obj);
             maxBatch = Math.max(maxBatch, point.batch());
         }
         root.add("plannedPoints", planned);
         root.addProperty("totalBatches", Math.max(1, maxBatch));
+
+        if (draft.isSeedPresetTarget() || draft.hasSeedSpawns()) {
+            applySeedSpawnsToPreset(root, draft, notes, created);
+        }
         writeObject(file, root);
+    }
+
+    private static void ensureSeedModeTag(JsonObject root) {
+        if (root.has("modes") && root.get("modes").isJsonArray()) {
+            JsonArray modes = root.getAsJsonArray("modes");
+            for (JsonElement el : modes) {
+                if (el.isJsonPrimitive() && "SEED".equalsIgnoreCase(el.getAsString().trim())) {
+                    return;
+                }
+            }
+            modes.add("SEED");
+        } else {
+            JsonArray modes = new JsonArray();
+            modes.add("SEED");
+            root.add("modes", modes);
+        }
+    }
+
+    private static void applySeedSpawnsToPreset(JsonObject root, MapEditDraft draft,
+                                                List<String> notes, boolean created) {
+        boolean sharedWithOtherMode = false;
+        if (root.has("modes") && root.get("modes").isJsonArray()) {
+            for (JsonElement el : root.getAsJsonArray("modes")) {
+                if (el.isJsonPrimitive() && !"SEED".equalsIgnoreCase(el.getAsString().trim())) {
+                    sharedWithOtherMode = true;
+                    break;
+                }
+            }
+        }
+        String spawnKey = sharedWithOtherMode ? "seedSpawnPoints" : "spawnPoints";
+        if (!draft.hasSeedSpawns()) {
+            if (!created) {
+                root.remove("spawnPoints");
+                root.remove("seedSpawnPoints");
+            }
+            return;
+        }
+        JsonObject sp = new JsonObject();
+        for (Side side : Side.values()) {
+            Spot spot = draft.seedSpawn(side);
+            if (spot == null) {
+                continue;
+            }
+            JsonObject obj = MapEditDraft.spotJson(spot);
+            obj.addProperty("name", side == Side.ATTACK ? "阵营A侦察基地" : "阵营B侦察基地");
+            sp.add(side.name(), obj);
+        }
+        root.add(spawnKey, sp);
+        notes.add("SEED 独立主基地已写入预设字段 " + spawnKey + "（未修改 EsConfig/spawn_points.json）。");
     }
 
     // ------------------------------------------------------------------

@@ -41,6 +41,7 @@ public final class MapVoteScreen extends EspetroMenuScreen {
     private final List<MapCardButton> mapButtons = new ArrayList<>();
     private long receivedAtMs;
     private int receivedRemaining;
+    private int page;
     private VotePhase phaseHeader;
     /** 上次写入顶栏的显示秒，避免每 tick 改字符串加重闪烁感。 */
     private int lastStatusSecond = Integer.MIN_VALUE;
@@ -147,14 +148,16 @@ public final class MapVoteScreen extends EspetroMenuScreen {
     }
 
     public static void update(MapVoteStatePacket packet) {
+        boolean changed = !latest.candidates.stream().map(c -> c.voteId).toList()
+            .equals(packet.candidates.stream().map(c -> c.voteId).toList());
         latest = packet;
         preloadPreviewTextures();
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen instanceof MapVoteScreen screen) {
-            boolean structureChanged = screen.mapButtons.size() != packet.candidates.size();
+            if (changed) screen.page = 0;
             screen.receivedAtMs = System.currentTimeMillis();
             screen.receivedRemaining = packet.remainingSeconds;
-            if (structureChanged) screen.rebuildMenuRoot();
+            if (changed) screen.rebuildMenuRoot();
             else screen.refreshLabels();
         }
     }
@@ -167,11 +170,11 @@ public final class MapVoteScreen extends EspetroMenuScreen {
 
     /** 本局背景地图：本人投票 → 胜出地图 → 已加载地图 → 首个候选。其它阶段页复用同一回退链。 */
     static String resolveBackgroundMapFolder() {
-        if (latest.myVoteMapFolder != null && !latest.myVoteMapFolder.isBlank()) {
-            return latest.myVoteMapFolder;
+        for (var candidate : latest.candidates) {
+            if (candidate.voteId.equals(latest.myVoteMapFolder)) return candidate.mapFolder;
         }
-        if (latest.winnerMapFolder != null && !latest.winnerMapFolder.isBlank()) {
-            return latest.winnerMapFolder;
+        for (var candidate : latest.candidates) {
+            if (candidate.voteId.equals(latest.winnerMapFolder)) return candidate.mapFolder;
         }
         String current = ClientGameState.getCurrentMapFolder();
         if (current != null && !current.isBlank()) {
@@ -187,13 +190,13 @@ public final class MapVoteScreen extends EspetroMenuScreen {
     protected void buildMenuRoot(GuiElement root) {
         mapButtons.clear();
         phaseHeader = VotePhase.add(root, width, height, "全局地图投票",
-            "全服统一计票，票数最高的地图胜出", () -> buildResultText(computeDisplaySeconds()),
+            "按地图与模式分别计票，票数最高的选项胜出", () -> buildResultText(computeDisplaySeconds()),
             () -> VotePhase.Stage.MAP);
-        int count = Math.min(latest.candidates.size(), MAX_CANDIDATES);
+        int count = Math.min(latest.candidates.size() - page * MAX_CANDIDATES, MAX_CANDIDATES);
         VotePhase.Grid layout = VotePhase.grid(width, height, count, 3, FOOTER_H);
 
         for (int i = 0; i < count; i++) {
-            MapVoteStatePacket.Candidate candidate = latest.candidates.get(i);
+            MapVoteStatePacket.Candidate candidate = latest.candidates.get(page * MAX_CANDIDATES + i);
             var button = new MapCardButton(
                 layout.x(i), layout.y(i),
                 layout.cardWidth(), layout.cardHeight(),
@@ -204,7 +207,7 @@ public final class MapVoteScreen extends EspetroMenuScreen {
                     if (tutorialPreviewMode) {
                         return;
                     }
-                    NetworkManager.sendMapVoteCast(candidate.mapFolder);
+                    NetworkManager.sendMapVoteCast(candidate.voteId);
                 });
             mapButtons.add(button);
             root.addChild(button);
@@ -214,9 +217,9 @@ public final class MapVoteScreen extends EspetroMenuScreen {
 
     private void refreshLabels() {
         for (int i = 0; i < mapButtons.size() && i < latest.candidates.size(); i++) {
-            var candidate = latest.candidates.get(i);
-            int votes = latest.tally.getOrDefault(candidate.mapFolder, 0);
-            boolean selected = candidate.mapFolder.equals(latest.myVoteMapFolder);
+            var candidate = latest.candidates.get(page * MAX_CANDIDATES + i);
+            int votes = latest.tally.getOrDefault(candidate.voteId, 0);
+            boolean selected = candidate.voteId.equals(latest.myVoteMapFolder);
             mapButtons.get(i).update(candidate, votes, selected, latest.active);
         }
         updateStatusHeader(true);
@@ -227,8 +230,20 @@ public final class MapVoteScreen extends EspetroMenuScreen {
         return Math.max(0, receivedRemaining - elapsed);
     }
 
+    @Override
+    public boolean mouseScrolled(double x, double y, double delta) {
+        int last = Math.max(0, (latest.candidates.size() - 1) / MAX_CANDIDATES);
+        int next = Math.max(0, Math.min(last, page - (int)Math.signum(delta)));
+        if (next == page) return super.mouseScrolled(x, y, delta);
+        page = next;
+        rebuildMenuRoot();
+        return true;
+    }
+
     private String buildResultText(int remaining) {
-        return latest.active ? "剩余 " + remaining + " 秒"
+        String pages = latest.candidates.size() > MAX_CANDIDATES
+            ? "  ·  滚轮翻页 " + (page + 1) + "/" + ((latest.candidates.size() + MAX_CANDIDATES - 1) / MAX_CANDIDATES) : "";
+        return latest.active ? "剩余 " + remaining + " 秒" + pages
             : "胜出地图：" + (latest.winnerDisplayName == null ? "随机" : latest.winnerDisplayName);
     }
 

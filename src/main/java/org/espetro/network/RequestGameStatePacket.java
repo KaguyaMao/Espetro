@@ -66,7 +66,8 @@ public class RequestGameStatePacket {
                     activeTeam,
                     timeRemaining,
                     gsm.getCurrentMapFolder(),
-                    BattlefieldContext.getObjectiveMode()
+                    BattlefieldContext.getObjectiveMode(),
+                    gsm.getCurrentMapDisplayName()
                 );
 
                 NetworkManager.NET.send(PacketDistributor.PLAYER.with(() -> player), response);

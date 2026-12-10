@@ -48,6 +48,20 @@ public class EspetroCommand {
                 .then(Commands.literal("in")
                     .executes(ctx -> org.espetro.dimension.MapEditManager.getInstance()
                         .enter(ctx.getSource()))))
+            // 与上面的 /espetro edit <map> 等价，但用 greedyString 接收参数，允许中文地图名。
+            // Brigadier 的 word() 只认 [0-9A-Za-z_-.+]，中文名（如「萧风谷」「越南」）会解析失败，
+            // 所以单独留一个可用中文的入口：/espetro editmap 萧风谷
+            .then(Commands.literal("editmap")
+                .then(Commands.argument("map", StringArgumentType.greedyString())
+                    .suggests((ctx, builder) -> {
+                        for (org.espetro.mapconfig.ActiveMapConfig candidate
+                                : org.espetro.mapconfig.ExternalConfigBootstrap.getUsableMaps()) {
+                            builder.suggest(candidate.mapFolder, Component.literal(candidate.displayName));
+                        }
+                        return builder.buildFuture();
+                    })
+                    .executes(ctx -> org.espetro.dimension.MapEditManager.getInstance()
+                        .create(ctx.getSource(), StringArgumentType.getString(ctx, "map")))))
             .then(Commands.literal("editsave")
                 .executes(ctx -> org.espetro.dimension.MapEditManager.getInstance()
                     .save(ctx.getSource())))
@@ -100,6 +114,73 @@ public class EspetroCommand {
                         : "§c[Espetro] 无法开始：必须处于主城、至少一人在线且存在有效地图/编制。"));
                     return started ? 1 : 0;
                 })
+            )
+            .then(Commands.literal("situationset")
+                .then(Commands.argument("map", StringArgumentType.string())
+                    .suggests((ctx, builder) -> {
+                        for (org.espetro.mapconfig.ActiveMapConfig candidate
+                                : org.espetro.mapconfig.ExternalConfigBootstrap.getUsableMaps()) {
+                            builder.suggest(
+                                org.espetro.mapconfig.SituationPresetResolver.formatBrigadierString(candidate.mapFolder),
+                                Component.literal(candidate.displayName));
+                        }
+                        return builder.buildFuture();
+                    })
+                    .then(Commands.argument("sequence", StringArgumentType.string())
+                        .suggests((ctx, builder) -> {
+                            try {
+                                String mapArg = StringArgumentType.getString(ctx, "map");
+                                var map = GameStateManager.findUsableMap(
+                                    org.espetro.mapconfig.ExternalConfigBootstrap.getUsableMaps(), mapArg);
+                                if (map != null) {
+                                    for (var suggestion : org.espetro.mapconfig.SituationPresetResolver.suggestSequences(map)) {
+                                        builder.suggest(suggestion.token(), Component.literal(suggestion.tooltip()));
+                                    }
+                                }
+                            } catch (IllegalArgumentException ignored) {
+                            }
+                            return builder.buildFuture();
+                        })
+                        .then(Commands.argument("teamA_faction", StringArgumentType.string())
+                            .suggests((ctx, builder) -> {
+                                FactionDataLoader loader = FactionDataProvider.getOrCreateLoader();
+                                for (FactionDataLoader.FactionData faction : loader.getAllFactions()) {
+                                    if (faction != null && faction.id != null) {
+                                        builder.suggest(
+                                            org.espetro.mapconfig.SituationPresetResolver.formatBrigadierString(faction.id),
+                                            Component.literal(faction.name != null ? faction.name : faction.id));
+                                    }
+                                }
+                                return builder.buildFuture();
+                            })
+                            .then(Commands.argument("teamB_faction", StringArgumentType.string())
+                                .suggests((ctx, builder) -> {
+                                    FactionDataLoader loader = FactionDataProvider.getOrCreateLoader();
+                                    for (FactionDataLoader.FactionData faction : loader.getAllFactions()) {
+                                        if (faction != null && faction.id != null) {
+                                            builder.suggest(
+                                                org.espetro.mapconfig.SituationPresetResolver.formatBrigadierString(faction.id),
+                                                Component.literal(faction.name != null ? faction.name : faction.id));
+                                        }
+                                    }
+                                    return builder.buildFuture();
+                                })
+                                .executes(ctx -> {
+                                    String mapArg = StringArgumentType.getString(ctx, "map");
+                                    String sequenceArg = StringArgumentType.getString(ctx, "sequence");
+                                    String teamAFaction = StringArgumentType.getString(ctx, "teamA_faction");
+                                    String teamBFaction = StringArgumentType.getString(ctx, "teamB_faction");
+                                    var result = GameStateManager.getInstance().situationSet(
+                                        ctx.getSource().getServer(),
+                                        mapArg, sequenceArg, teamAFaction, teamBFaction);
+                                    ctx.getSource().sendSystemMessage(Component.literal(
+                                        (result.success() ? "§a[Espetro] " : "§c[Espetro] ") + result.message()));
+                                    return result.success() ? 1 : 0;
+                                })
+                            )
+                        )
+                    )
+                )
             )
             .then(Commands.literal("stop")
                 .executes(ctx -> {

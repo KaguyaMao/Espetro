@@ -570,6 +570,7 @@ public class EspetroAPI {
             map.esPoints != null ? map.esPoints.backgroundWidth : 0,
             map.esPoints != null ? map.esPoints.backgroundHeight : 0,
             map.esPoints != null ? map.esPoints.objectiveMode : "",
+            map.esPoints != null ? map.esPoints.objectivePreset : "",
             map.esPoints != null ? map.esPoints.objectiveLane : "",
             map.esPoints != null ? map.esPoints.objectiveSeed : 0L
         );
@@ -591,7 +592,7 @@ public class EspetroAPI {
         }
         var troops = org.espetro.team.TroopCountManager.getInstance();
         var cause = switch (reason == null ? "" : reason) {
-            case "RAAS capture", "AAS batch" -> org.espetro.network.RoundReport.Cause.CAPTURE;
+            case "RAAS capture", "SEED capture", "AAS batch" -> org.espetro.network.RoundReport.Cause.CAPTURE;
             default -> org.espetro.network.RoundReport.Cause.OTHER;
         };
         var reportReason = org.espetro.network.RoundReport.Reason.of(cause,

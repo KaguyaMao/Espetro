@@ -40,6 +40,18 @@ public final class VehicleSupplyHud {
     private static final int HINT_Y_OFFSET = 20;
     private static final int HINT_PILL_HEIGHT = 13;
 
+    private static final HudTextMetrics.GroupedNumber AMMO = new HudTextMetrics.GroupedNumber();
+    private static final HudTextMetrics.GroupedNumber CONSTRUCTION = new HudTextMetrics.GroupedNumber();
+    private static final HudTextMetrics.GroupedNumber CAPACITY = new HudTextMetrics.GroupedNumber();
+    private static String hintKey;
+    private static String hint;
+    private static int hintWidth;
+    private static int hintRevision = -1;
+    private static SeatLabel seatLabel;
+
+    private record SeatLabel(VehicleInteractionKind kind, String key, int revision, String prefix, String suffix,
+                             int prefixWidth, int keyWidth, int width) {}
+
     private static boolean registered;
     private static boolean centerHook;
 
@@ -65,9 +77,6 @@ public final class VehicleSupplyHud {
 
         GuiGraphics graphics = event.getGuiGraphics();
 
-        float interactionProgress =
-            VehicleInteractionState.progress(event.getPartialTick());
-
         if (mc.options.hideGui || mc.screen != null) return;
         if (VehicleWheelController.isVehicleRootActive()) {
             VehicleSupplySyncPacket supply = VehicleWheelController.getCachedSupply();
@@ -78,6 +87,7 @@ public final class VehicleSupplyHud {
 
         if (VehicleWheelController.isWheelActive()) return;
 
+        float interactionProgress = VehicleInteractionState.progress(event.getPartialTick());
         if (interactionProgress >= 0f) {
             drawInteractionCenterProgress(graphics, mc, interactionProgress);
             return;
@@ -122,18 +132,19 @@ public final class VehicleSupplyHud {
         graphics.fill(bx, y + 17, bx + bar, y + 21, UiTheme.RADIAL_STOCK_TRACK);
         if (ammoEnd > 0) graphics.fill(bx, y + 17, bx + ammoEnd, y + 21, UiTheme.WORLD_NEGATIVE);
         if (totalEnd > ammoEnd) graphics.fill(bx + ammoEnd, y + 17, bx + totalEnd, y + 21, UiTheme.WORLD_WARNING);
-        String maximum = String.format(java.util.Locale.ROOT, "%,d", capacity);
+        CAPACITY.update(capacity, mc.font);
         UiPaint.textScaled(graphics, "0", bx, y + 23, UiTheme.WORLD_TEXT, .75f, true);
-        UiPaint.textScaled(graphics, maximum, bx + bar - Math.round(mc.font.width(maximum) * .75f),
+        UiPaint.textScaled(graphics, CAPACITY.text(), bx + bar - Math.round(CAPACITY.width() * .75f),
             y + 23, UiTheme.WORLD_TEXT, .75f, true);
     }
 
     private static void drawStockValue(GuiGraphics graphics, Minecraft mc, int center, int y, int value, boolean build) {
-        String text = String.format(java.util.Locale.ROOT, "%,d", value);
-        int left = center - (ICON_SIZE + 3 + mc.font.width(text)) / 2;
+        var label = build ? CONSTRUCTION : AMMO;
+        label.update(value, mc.font);
+        int left = center - (ICON_SIZE + 3 + label.width()) / 2;
         if (build) SupplyIcons.construction(graphics, left, y, ICON_SIZE);
         else SupplyIcons.ammunition(graphics, left, y, ICON_SIZE);
-        UiPaint.textShadowed(graphics, text, left + ICON_SIZE + 3, y + 2,
+        UiPaint.textShadowed(graphics, label.text(), left + ICON_SIZE + 3, y + 2,
             build ? UiTheme.WORLD_WARNING : UiTheme.WORLD_NEGATIVE);
     }
 
@@ -147,8 +158,14 @@ public final class VehicleSupplyHud {
         if (!org.espetro.client.vehicle.ClientFriendlyVehicles.contains(root.getUUID())) return;
         int cx = mc.getWindow().getGuiScaledWidth() / 2;
         int cy = mc.getWindow().getGuiScaledHeight() / 2;
-        String hint = "按 " + VehicleWheelController.interactKeyName() + " 来互动";
-        int textWidth = mc.font.width(hint);
+        String key = VehicleWheelController.interactKeyName();
+        if (!key.equals(hintKey) || hintRevision != HudTextMetrics.revision()) {
+            hintKey = key;
+            hintRevision = HudTextMetrics.revision();
+            hint = "按 " + key + " 来互动";
+            hintWidth = mc.font.width(hint);
+        }
+        int textWidth = hintWidth;
         int hintY = cy + HINT_Y_OFFSET;
         // 无框玻璃提示保证在亮色天空与雪地上仍可读。
         UiPaint.glassPanel(graphics, cx - textWidth / 2 - 6, hintY - 3,
@@ -186,21 +203,28 @@ public final class VehicleSupplyHud {
         graphics.blit(VehicleInteractionState.icon(), cx - size / 2, cy - size / 2, size, size,
             0f, 0f, ICON_TEXTURE_SIZE, ICON_TEXTURE_SIZE, ICON_TEXTURE_SIZE, ICON_TEXTURE_SIZE);
         boolean switchSeat = kind == VehicleInteractionKind.SEAT_SWITCH;
-        String prefix = switchSeat ? "" : "按住";
         String key = switchSeat ? "Ctrl + 数字" : VehicleWheelController.interactKeyName();
-        String suffix = switchSeat ? "更换座位" : kind == VehicleInteractionKind.DISMOUNT ? "以离开载具" : "以进入载具";
-        int keyWidth = mc.font.width(key) + 8, gap = 4;
-        int prefixWidth = mc.font.width(prefix);
-        int width = prefixWidth + keyWidth + mc.font.width(suffix) + gap * (prefix.isEmpty() ? 1 : 2);
-        int x = cx - width / 2, y = cy + BADGE_RADIUS + 7;
+        int gap = 4;
+        if (seatLabel == null || seatLabel.kind != kind || !seatLabel.key.equals(key)
+                || seatLabel.revision != HudTextMetrics.revision()) {
+            String prefix = switchSeat ? "" : "按住";
+            String suffix = switchSeat ? "更换座位" : kind == VehicleInteractionKind.DISMOUNT ? "以离开载具" : "以进入载具";
+            int keyWidth = mc.font.width(key) + 8;
+            int prefixWidth = mc.font.width(prefix);
+            int width = prefixWidth + keyWidth + mc.font.width(suffix) + gap * (switchSeat ? 1 : 2);
+            seatLabel = new SeatLabel(kind, key, HudTextMetrics.revision(), prefix, suffix, prefixWidth, keyWidth, width);
+        }
+        int keyWidth = seatLabel.keyWidth;
+        String prefix = seatLabel.prefix;
+        int x = cx - seatLabel.width / 2, y = cy + BADGE_RADIUS + 7;
         if (!prefix.isEmpty()) {
             UiPaint.textShadowed(graphics, prefix, x, y, UiTheme.WORLD_TEXT);
-            x += prefixWidth + gap;
+            x += seatLabel.prefixWidth + gap;
         }
         graphics.fill(x, y - 3, x + keyWidth, y + 11, UiTheme.RADIAL_SEAT_PLATE);
         graphics.renderOutline(x, y - 3, keyWidth, 14, UiTheme.WORLD_TEXT);
-        graphics.drawCenteredString(mc.font, key, x + keyWidth / 2, y, UiTheme.WORLD_TEXT);
-        UiPaint.textShadowed(graphics, suffix, x + keyWidth + gap, y, UiTheme.WORLD_TEXT);
+        graphics.drawString(mc.font, key, x + 4, y, UiTheme.WORLD_TEXT, true);
+        UiPaint.textShadowed(graphics, seatLabel.suffix, x + keyWidth + gap, y, UiTheme.WORLD_TEXT);
     }
 
     private static void drawArc(GuiGraphics graphics,int cx,int cy,float inner,float outer,float fraction,int color) {
@@ -218,23 +242,27 @@ public final class VehicleSupplyHud {
         int[] alpha={inner==0?255:0,255,255,0};
         int steps=Math.max(2,(int)Math.ceil(128*fraction));
         double sweep=2*Math.PI*fraction, endFeather=Math.min(sweep*.35,feather/outer);
+        float sinA = 0, cosA = 1;
         for(int i=0;i<steps;i++){
             double a=sweep*i/steps,b=sweep*(i+1)/steps;
             float aa=fraction>=1?1:(float)Math.min(1,Math.min(a,sweep-a)/endFeather);
             float ba=fraction>=1?1:(float)Math.min(1,Math.min(b,sweep-b)/endFeather);
+            float sinB = (float) Math.sin(b), cosB = (float) Math.cos(b);
             for(int j=0;j<3;j++){
-                arcVertex(buffer,pose,cx,cy,a,radii[j],color,Math.round(alpha[j]*aa));
-                arcVertex(buffer,pose,cx,cy,b,radii[j],color,Math.round(alpha[j]*ba));
-                arcVertex(buffer,pose,cx,cy,b,radii[j+1],color,Math.round(alpha[j+1]*ba));
-                arcVertex(buffer,pose,cx,cy,a,radii[j+1],color,Math.round(alpha[j+1]*aa));
+                arcVertex(buffer,pose,cx,cy,sinA,cosA,radii[j],color,Math.round(alpha[j]*aa));
+                arcVertex(buffer,pose,cx,cy,sinB,cosB,radii[j],color,Math.round(alpha[j]*ba));
+                arcVertex(buffer,pose,cx,cy,sinB,cosB,radii[j+1],color,Math.round(alpha[j+1]*ba));
+                arcVertex(buffer,pose,cx,cy,sinA,cosA,radii[j+1],color,Math.round(alpha[j+1]*aa));
             }
+            sinA = sinB;
+            cosA = cosB;
         }
         try {BufferUploader.drawWithShader(buffer.end());}
         finally {RenderSystem.enableCull(); RenderSystem.disableBlend();}
     }
 
-    private static void arcVertex(BufferBuilder buffer,org.joml.Matrix4f pose,int cx,int cy,double a,float r,int color,int alpha) {
-        buffer.vertex(pose,cx+(float)Math.sin(a)*r,cy-(float)Math.cos(a)*r,0)
+    private static void arcVertex(BufferBuilder buffer,org.joml.Matrix4f pose,int cx,int cy,float sin,float cos,float r,int color,int alpha) {
+        buffer.vertex(pose,cx+sin*r,cy-cos*r,0)
             .color((color>>>16)&255,(color>>>8)&255,color&255,(color>>>24)*alpha/255).endVertex();
     }
 }

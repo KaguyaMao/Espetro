@@ -18,9 +18,15 @@ description: >
 
 本工程是 **环境 A（Java 模组依赖 AUI）**，不是纯 KubeJS 整合包。热路径用 Java 改 DOM，页面内 JS 只做展示辅助。
 
+## 与投票、战术面板同风格的页面
+
+先定位目标 Screen 的实际宿主。当前 Espetro 的 MapVoteScreen、UnifiedDeployScreen 通过 EspetroMenuScreen 绘制 Java 控件树。制作同风格的新页面时，先从这两处和 VotePhase、UiTheme、UiPaint 核对标题、底部阶段轨、玻璃底板与按钮各状态，再决定目标页面使用哪些已有控件。HTML 型页面继续按下文的 Document 生命周期工作。
+
+在离线稿中按 ARGB 合成真实背景。默认、悬停、选中、主操作、禁用分别取对应 CONTROL_* 令牌，暗色 GOLD 为暖白，当前阶段用 SIGNAL_YELLOW。功能分隔线、焦点和进度条保留各自的语义。按当前需求决定是否使用阶段轨。以同一 GUI 缩放核对渲染图与实机，记录本轮覆盖的状态。完整视觉约定见 [Espetro UI 风格指南](../../../docs/ui-style-guide.md)。
+
 ## 本仓库约定
 
-- 钉住 `com.sighs:ApricityUI-forge-1.20.1:1.2.2-hotfix1`，`modId=apricityui`。
+- 按当前工程 `gradle.properties` 的 `apricityui_version` 核对构建所用版本，`modId=apricityui`。
 - 模组内页面放 `src/main/resources/assets/<modid>/apricity/`，逻辑路径不带 `assets/` 前缀（如 `overlays/radial.html`）。
 - 每个 Overlay / Screen **create 一次**，之后只改 text/class/属性。禁止每帧 `createDocument` 或 `refresh()`。
 - Overlay 打开时不要整树替换（对标旧 AuraTip：活跃期间禁止 `setMenus` / close+open）。

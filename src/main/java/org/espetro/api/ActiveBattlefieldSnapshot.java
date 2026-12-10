@@ -23,6 +23,7 @@ public final class ActiveBattlefieldSnapshot {
     private final int backgroundWidth;
     private final int backgroundHeight;
     private final String objectiveMode;
+    private final String objectivePreset;
     private final String objectiveLane;
     private final long objectiveSeed;
 
@@ -67,6 +68,20 @@ public final class ActiveBattlefieldSnapshot {
                                      int backgroundWidth, int backgroundHeight,
                                      String objectiveMode, String objectiveLane,
                                      long objectiveSeed) {
+        this(mapId, displayName, dimension, esConfigPath, tacticalMapJson, capturePointsJson,
+            backgroundImage, backgroundBytes, backgroundSha256,
+            backgroundWidth, backgroundHeight, objectiveMode, "", objectiveLane, objectiveSeed);
+    }
+
+    public ActiveBattlefieldSnapshot(String mapId, String displayName,
+                                     ResourceKey<Level> dimension,
+                                     String esConfigPath,
+                                     String tacticalMapJson, String capturePointsJson,
+                                     String backgroundImage, byte[] backgroundBytes,
+                                     String backgroundSha256,
+                                     int backgroundWidth, int backgroundHeight,
+                                     String objectiveMode, String objectivePreset,
+                                     String objectiveLane, long objectiveSeed) {
         this.mapId = mapId;
         this.displayName = displayName;
         this.dimension = dimension;
@@ -79,6 +94,7 @@ public final class ActiveBattlefieldSnapshot {
         this.backgroundWidth = Math.max(0, backgroundWidth);
         this.backgroundHeight = Math.max(0, backgroundHeight);
         this.objectiveMode = objectiveMode == null ? "" : objectiveMode;
+        this.objectivePreset = objectivePreset == null ? "" : objectivePreset;
         this.objectiveLane = objectiveLane == null ? "" : objectiveLane;
         this.objectiveSeed = objectiveSeed;
     }
@@ -132,9 +148,14 @@ public final class ActiveBattlefieldSnapshot {
         return backgroundHeight;
     }
 
-    /** Configured or resolved mode: {@code AAS} / {@code RAAS}. */
+    /** Configured or resolved mode: {@code AAS} / {@code RAAS} / {@code SEED}. */
     public String objectiveMode() {
         return objectiveMode;
+    }
+
+    /** Explicit preset filename (e.g. {@code seed_center.json}) requested by admin, or empty. */
+    public String objectivePreset() {
+        return objectivePreset;
     }
 
     public String objectiveLane() {

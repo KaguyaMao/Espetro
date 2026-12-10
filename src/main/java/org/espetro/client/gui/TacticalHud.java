@@ -18,6 +18,9 @@ import org.espetro.team.GamePhase;
 import org.espetro.vehicle.SbwVehicleSeatResolver;
 import org.lwjgl.glfw.GLFW;
 
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraftforge.client.settings.KeyModifier;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -26,6 +29,7 @@ import java.util.UUID;
 public final class TacticalHud {
     public static final KeyMapping TOGGLE = new KeyMapping(
         "key.espetro.squad_hud", GLFW.GLFW_KEY_Y, "key.categories.espetro");
+    private static final float ON_FOOT_ROSTER_SCALE = 2f / 3f;
     private static final int PREVIOUS_MAX_ROSTER_WIDTH = 122;
     private static final long ROSTER_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
     private static final UiMotion.Value ROSTER_OPACITY = new UiMotion.Value(1f);
@@ -35,7 +39,15 @@ public final class TacticalHud {
     private static final int MAX_CHAT_LINES = 6;
     private static final String[] DIRECTIONS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
     private static boolean expanded = true;
-    private static List<Speaker> speakers = List.of();
+    private record Speakers(List<Speaker> ordered, Map<UUID, Speaker> byPlayer) {}
+    private static volatile Speakers speakers = new Speakers(List.of(), Map.of());
+    private static RosterLayout rosterLayout;
+    private static VoiceLayout voiceLayout;
+    private static final String[] bearings = new String[360];
+    private static final int[] bearingWidths = new int[360];
+    private static final String[] ticks = new String[24];
+    private static final int[] tickWidths = new int[24];
+    private static int compassRevision = -1;
 
     private TacticalHud() { }
 
@@ -50,7 +62,11 @@ public final class TacticalHud {
     }
 
     public static void updateSpeakers(List<Speaker> active) {
-        speakers = List.copyOf(active);
+        if (speakers.ordered.equals(active)) return;
+        List<Speaker> ordered = List.copyOf(active);
+        Map<UUID, Speaker> byPlayer = new HashMap<>();
+        for (Speaker speaker : ordered) byPlayer.put(speaker.id(), speaker);
+        speakers = new Speakers(ordered, byPlayer);
     }
 
     public static void tick(Minecraft mc) {
@@ -61,7 +77,9 @@ public final class TacticalHud {
 
     public static void reset() {
         expanded = true;
-        speakers = List.of();
+        updateSpeakers(List.of());
+        rosterLayout = null;
+        voiceLayout = null;
         rosterUpdated();
         ROSTER_OPACITY.snap(1f);
     }
@@ -122,7 +140,8 @@ public final class TacticalHud {
     private static void drawRoster(GuiGraphics g, Minecraft mc) {
         var squad = ClientTacticalState.localSquad();
         List<SquadMemberInfo> members = ClientTacticalState.rosterMembers();
-        List<Speaker> active = speakers;
+        Speakers snapshot = speakers;
+        List<Speaker> active = snapshot.ordered;
         int inset = Math.max(5, Math.round(g.guiWidth() * 0.015f));
         boolean mounted = SbwVehicleSeatResolver.isSupportedVehicle(mc.player.getRootVehicle());
         int bottomInset = Math.max(7, Math.round(g.guiHeight() * 0.025f));
@@ -131,15 +150,9 @@ public final class TacticalHud {
                 && mc.player.getHealth() < mc.player.getMaxHealth()) bottomInset = Math.max(bottomInset, 28);
         int bottom = g.guiHeight() - bottomInset;
         int maxWidth = Math.max(52, Math.min(PREVIOUS_MAX_ROSTER_WIDTH * 3 / 2, g.guiWidth() - inset * 2));
-        Component hint = Component.translatable(expanded ? "hud.espetro.squad.hide" : "hud.espetro.squad.show",
-            TOGGLE.getTranslatedKeyMessage());
         String heading = squad == null ? "" : squad.name;
-        int width = Math.max(52, mc.font.width(hint) + 10);
-        if (expanded) {
-            width = Math.max(width, mc.font.width(heading) + 25);
-            for (SquadMemberInfo member : members) width = Math.max(width, mc.font.width(member.playerName) + 39);
-        }
-        width = Math.min(Math.round(Math.min(width, PREVIOUS_MAX_ROSTER_WIDTH) * 1.5f), maxWidth);
+        RosterLayout layout = rosterLayout(mc.font, members, heading, maxWidth);
+        int width = layout.width;
         int x = anchoredX(g.guiWidth(), width, inset, mounted);
         int y = bottom;
         int visibleRows = 0;
@@ -148,38 +161,56 @@ public final class TacticalHud {
             float opacity = ROSTER_OPACITY.get();
             visibleRows = expanded ? Math.min(members.size(), Math.max(0, (bottom - 54) / ROW)) : 0;
             y = bottom - ROW * (visibleRows + (expanded ? 2 : 1));
-            g.fill(x, y, x + width, bottom, UiTheme.alpha(UiTheme.HUD_SURFACE, opacity));
-            if (expanded) {
-                drawSquadBadge(g, x + 4, y + 1, Integer.toString(squad.displayId), true, opacity);
-                drawLabel(g, mc.font, heading,
-                    x + 19, y + 2, width - 24, UiTheme.alpha(UiTheme.WORLD_POSITIVE, opacity));
-                Map<UUID, Speaker> byPlayer = new java.util.HashMap<>();
-                for (Speaker speaker : active) byPlayer.put(speaker.id(), speaker);
-                for (int i = 0; i < visibleRows; i++) {
-                    SquadMemberInfo member = members.get(i);
-                    int rowY = y + ROW * (i + 1);
-                    int state = org.espetro.client.HcrTacticalMapBridge.rosterStatus(member.uuid);
-                    if (state == 2) g.fill(x + 6, rowY, x + width, rowY + ROW, UiTheme.alpha(0x79912D2D, opacity));
-                    drawRosterStatus(g, state, x + width - 25, rowY + 2, opacity);
-                    boolean joinsPrevious = i > 0 && members.get(i - 1).fireteam == member.fireteam;
-                    boolean joinsNext = i + 1 < visibleRows && members.get(i + 1).fireteam == member.fireteam;
-                    drawFireteamBar(g, x + 3, rowY, ROW, fireteamColor(member.fireteam),
-                        joinsPrevious, joinsNext, opacity);
-                    Speaker speaking = byPlayer.get(member.uuid);
-                    int color = UiTheme.alpha(UiTheme.WORLD_TEXT, opacity);
-                    drawHead(g, mc, member.uuid, x + 8, rowY + 2, opacity);
-                    drawRole(g, member.uuid, member.className, x + 19, rowY + 1, color);
-                    drawLabel(g, mc.font, member.playerName, x + 32, rowY + 2, width - 50, color);
-                    if (speaking != null) drawSpeaker(g, x + width - 14, rowY + 2,
-                        UiTheme.alpha(voiceColor(speaking.channel()), opacity));
+            g.pose().pushPose();
+            try {
+                if (!mc.player.isPassenger()) {
+                    int screenBottom = g.guiHeight();
+                    g.pose().translate(0, screenBottom, 0);
+                    g.pose().scale(ON_FOOT_ROSTER_SCALE, ON_FOOT_ROSTER_SCALE, 1f);
+                    g.pose().translate(0, -screenBottom, 0);
                 }
+                g.fill(x, y, x + width, bottom, UiTheme.alpha(UiTheme.HUD_SURFACE, opacity));
+                if (expanded) {
+                    drawSquadBadge(g, x + 4, y + 1, Integer.toString(squad.displayId), true, opacity);
+                    g.drawString(mc.font, layout.headingLabel,
+                        x + 19, y + 2, UiTheme.alpha(UiTheme.WORLD_POSITIVE, opacity), true);
+                    for (int i = 0; i < visibleRows; i++) {
+                        SquadMemberInfo member = members.get(i);
+                        int rowY = y + ROW * (i + 1);
+                        int state = org.espetro.client.HcrTacticalMapBridge.rosterStatus(member.uuid);
+                        if (state == 2) g.fill(x + 6, rowY, x + width, rowY + ROW, UiTheme.alpha(0x79912D2D, opacity));
+                        drawRosterStatus(g, state, x + width - 25, rowY + 2, opacity);
+                        boolean joinsPrevious = i > 0 && members.get(i - 1).fireteam == member.fireteam;
+                        boolean joinsNext = i + 1 < visibleRows && members.get(i + 1).fireteam == member.fireteam;
+                        drawFireteamBar(g, x + 3, rowY, ROW, fireteamColor(member.fireteam),
+                            joinsPrevious, joinsNext, opacity);
+                        Speaker speaking = snapshot.byPlayer.get(member.uuid);
+                        int color = UiTheme.alpha(UiTheme.WORLD_TEXT, opacity);
+                        drawHead(g, mc, member.uuid, x + 8, rowY + 2, opacity);
+                        drawRole(g, member.uuid, member.className, x + 19, rowY + 1, color);
+                        g.drawString(mc.font, layout.names[i], x + 32, rowY + 2, color, true);
+                        if (speaking != null) drawSpeaker(g, x + width - 14, rowY + 2,
+                            UiTheme.alpha(voiceColor(speaking.channel()), opacity));
+                    }
+                }
+                g.drawString(mc.font, layout.hintLabel, x + 5, bottom - ROW + 2,
+                    UiTheme.alpha(UiTheme.WORLD_MUTED, opacity), true);
+            } finally {
+                g.pose().popPose();
             }
-            drawLabel(g, mc.font, hint.getString(), x + 5, bottom - ROW + 2, width - 10,
-                UiTheme.alpha(UiTheme.WORLD_MUTED, opacity));
         }
 
-        int voiceWidth = Math.min(maxWidth, Math.max(width, active.stream()
-            .mapToInt(speaker -> mc.font.width(speaker.name()) + 61).max().orElse(0)));
+        if (active.isEmpty()) return;
+        if (voiceLayout == null || voiceLayout.speakers != snapshot || voiceLayout.rosterWidth != width
+                || voiceLayout.maxWidth != maxWidth || voiceLayout.revision != HudTextMetrics.revision()) {
+            int widest = width;
+            for (Speaker speaker : active) widest = Math.max(widest, mc.font.width(speaker.name()) + 61);
+            int voiceWidth = Math.min(maxWidth, widest);
+            String[] names = new String[active.size()];
+            for (int i = 0; i < names.length; i++) names[i] = fit(mc.font, active.get(i).name(), voiceWidth - 61);
+            voiceLayout = new VoiceLayout(snapshot, width, maxWidth, HudTextMetrics.revision(), voiceWidth, names);
+        }
+        int voiceWidth = voiceLayout.width;
         int voiceX = anchoredX(g.guiWidth(), voiceWidth, inset, mounted);
         int voiceY = y - 3;
         for (int i = active.size() - 1; i >= 0 && voiceY >= 54 + ROW; i--) {
@@ -194,7 +225,7 @@ public final class TacticalHud {
                 squad != null && squad.displayId == squadNumber, 1);
             drawHead(g, mc, speaker.id(), voiceX + 19, voiceY + 2, 1f);
             drawRole(g, speaker.id(), ClientTacticalState.className(speaker.id()), voiceX + 30, voiceY + 1, color);
-            drawLabel(g, mc.font, speaker.name(), voiceX + 43, voiceY + 2, voiceWidth - 61, color);
+            g.drawString(mc.font, voiceLayout.names[i], voiceX + 43, voiceY + 2, color, true);
             drawSpeaker(g, voiceX + voiceWidth - 14, voiceY + 2, color);
         }
     }
@@ -277,11 +308,36 @@ public final class TacticalHud {
         g.fill(x + 8, y + 2, x + 9, y + 8, color);
     }
 
-    private static void drawLabel(GuiGraphics g, Font font, String text, int x, int y, int width, int color) {
+    private record RosterLayout(List<SquadMemberInfo> members, String heading, boolean expanded, int maxWidth,
+                                InputConstants.Key key, KeyModifier modifier, int revision, int width,
+                                String headingLabel, String hintLabel, String[] names) {}
+
+    private record VoiceLayout(Speakers speakers, int rosterWidth, int maxWidth, int revision, int width, String[] names) {}
+
+    private static RosterLayout rosterLayout(Font font, List<SquadMemberInfo> members, String heading, int maxWidth) {
+        RosterLayout last = rosterLayout;
+        if (last != null && last.members == members && last.heading.equals(heading) && last.expanded == expanded
+                && last.maxWidth == maxWidth && last.key == TOGGLE.getKey() && last.modifier == TOGGLE.getKeyModifier()
+                && last.revision == HudTextMetrics.revision()) return last;
+        Component hint = Component.translatable(expanded ? "hud.espetro.squad.hide" : "hud.espetro.squad.show",
+            TOGGLE.getTranslatedKeyMessage());
+        int width = Math.max(52, font.width(hint) + 10);
+        if (expanded) {
+            width = Math.max(width, font.width(heading) + 25);
+            for (SquadMemberInfo member : members) width = Math.max(width, font.width(member.playerName) + 39);
+        }
+        width = Math.min(Math.round(Math.min(width, PREVIOUS_MAX_ROSTER_WIDTH) * 1.5f), maxWidth);
+        String[] names = new String[expanded ? members.size() : 0];
+        for (int i = 0; i < names.length; i++) names[i] = fit(font, members.get(i).playerName, width - 50);
+        return rosterLayout = new RosterLayout(members, heading, expanded, maxWidth, TOGGLE.getKey(),
+            TOGGLE.getKeyModifier(), HudTextMetrics.revision(), width, fit(font, heading, width - 24),
+            fit(font, hint.getString(), width - 10), names);
+    }
+
+    private static String fit(Font font, String text, int width) {
         int ellipsisWidth = font.width("…");
-        if (width < ellipsisWidth) return;
-        String label = font.width(text) <= width ? text : font.plainSubstrByWidth(text, width - ellipsisWidth) + "…";
-        g.drawString(font, label, x, y, color, true);
+        if (width < ellipsisWidth) return "";
+        return font.width(text) <= width ? text : font.plainSubstrByWidth(text, width - ellipsisWidth) + "…";
     }
 
     static void drawFireteamBar(GuiGraphics g, int x, int y, int height, int color,
@@ -320,8 +376,19 @@ public final class TacticalHud {
         int center = g.guiWidth() / 2;
         int halfWidth = Math.min(128, Math.max(56, g.guiWidth() / 5));
         int y = g.guiHeight() - 26;
-        String bearing = Math.floorMod(Math.round(heading), 360) + "°";
-        int bearingHalf = (mc.font.width(bearing) + 9) / 2;
+        if (compassRevision != HudTextMetrics.revision()) {
+            for (int i = 0; i < bearings.length; i++) {
+                bearings[i] = i + "°";
+                bearingWidths[i] = mc.font.width(bearings[i]);
+            }
+            for (int i = 0; i < ticks.length; i++) {
+                ticks[i] = i % 3 == 0 ? DIRECTIONS[i / 3] : Integer.toString(i * 15);
+                tickWidths[i] = mc.font.width(ticks[i]);
+            }
+            compassRevision = HudTextMetrics.revision();
+        }
+        int bearing = Math.floorMod(Math.round(heading), 360);
+        int bearingHalf = (bearingWidths[bearing] + 9) / 2;
         float scale = 0.5f * compassMultiplier;
         int bottom = y + 22;
         g.pose().pushPose();
@@ -339,18 +406,18 @@ public final class TacticalHud {
                 int azimuth = Math.floorMod(angle, 360);
                 boolean cardinal = azimuth % 45 == 0;
                 g.fill(x, y + (cardinal ? 3 : 6), x + 1, y + 10, UiTheme.WORLD_MUTED);
-                String label = cardinal ? DIRECTIONS[azimuth / 45] : Integer.toString(azimuth);
-                int labelHalf = (mc.font.width(label) + 1) / 2;
+                int tick = azimuth / 15;
+                int labelHalf = (tickWidths[tick] + 1) / 2;
                 int distance = Math.abs(x - center);
                 if (distance >= bearingHalf + labelHalf + 2 && distance + labelHalf < halfWidth) {
-                    g.drawCenteredString(mc.font, label, x, y + 12, UiTheme.WORLD_MUTED);
+                    g.drawString(mc.font, ticks[tick], x - tickWidths[tick] / 2, y + 12, UiTheme.WORLD_MUTED, true);
                 }
             }
             g.fill(center - 3, y + 1, center + 4, y + 3, UiTheme.WORLD_TEXT);
             g.fill(center - 2, y + 3, center + 3, y + 5, UiTheme.WORLD_TEXT);
             g.fill(center - 1, y + 5, center + 2, y + 7, UiTheme.WORLD_TEXT);
             g.fill(center, y + 7, center + 1, y + 9, UiTheme.WORLD_TEXT);
-            g.drawCenteredString(mc.font, bearing, center, y + 12, UiTheme.WORLD_TEXT);
+            g.drawString(mc.font, bearings[bearing], center - bearingWidths[bearing] / 2, y + 12, UiTheme.WORLD_TEXT, true);
         } finally {
             g.pose().popPose();
         }

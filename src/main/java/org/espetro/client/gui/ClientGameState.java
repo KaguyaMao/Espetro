@@ -18,6 +18,8 @@ public class ClientGameState {
     private static long battleTimerAnchorMs;
     // 服务端当前选中/正在运行的地图目录名，用于读取客户端 EsWorld/<name>.png。
     private static String currentMapFolder = null;
+    // 服务端下发的当前地图显示名称（如「萧风谷」）；为空时界面回退到目录名。
+    private static String currentMapDisplayName = null;
     // 本局目标模式；地图激活前为空。
     private static String objectiveMode = null;
 
@@ -30,11 +32,30 @@ public class ClientGameState {
     }
 
     public static void setCurrentMapFolder(String mapFolder) {
-        currentMapFolder = mapFolder == null || mapFolder.isBlank() ? null : mapFolder.trim();
+        String next = mapFolder == null || mapFolder.isBlank() ? null : mapFolder.trim();
+        if (!java.util.Objects.equals(currentMapFolder, next)) {
+            // 换图时先清掉旧显示名，避免名字与底图错配；同包随后的 setCurrentMapDisplayName 会补上。
+            currentMapDisplayName = null;
+        }
+        currentMapFolder = next;
     }
 
     public static String getCurrentMapFolder() {
         return currentMapFolder;
+    }
+
+    public static void setCurrentMapDisplayName(String displayName) {
+        currentMapDisplayName = displayName == null || displayName.isBlank()
+            ? null : displayName.trim();
+    }
+
+    public static String getCurrentMapDisplayName() {
+        return currentMapDisplayName;
+    }
+
+    /** 战术面板标题用：优先地图显示名，缺失时回退目录名。 */
+    public static String getCurrentMapLabel() {
+        return currentMapDisplayName != null ? currentMapDisplayName : currentMapFolder;
     }
 
     public static void setObjectiveMode(String mode) {

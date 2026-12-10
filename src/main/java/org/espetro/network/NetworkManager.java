@@ -28,7 +28,7 @@ import java.util.UUID;
  */
 public class NetworkManager {
 
-    public static final String PROTOCOL_VERSION = "1.43";
+    public static final String PROTOCOL_VERSION = "1.45";
 
     /** 投票卡片载具行只记一次日志，避免每次下发刷屏。 */
     private static final java.util.Set<String> VEHICLE_LINE_LOGGED =
@@ -1395,7 +1395,7 @@ public class NetworkManager {
         if (server == null || winner == null) return;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             NET.send(PacketDistributor.PLAYER.with(() -> player),
-                new MapRevealPacket(winner.displayName, winner.mapFolder,
+                new MapRevealPacket(winner.voteLabel(), winner.mapFolder,
                     Math.max(1, durationSeconds)));
         }
     }
@@ -1406,7 +1406,7 @@ public class NetworkManager {
                                                   int durationSeconds) {
         if (player == null || player.connection == null || winner == null) return;
         NET.send(PacketDistributor.PLAYER.with(() -> player),
-            new MapRevealPacket(winner.displayName, winner.mapFolder,
+            new MapRevealPacket(winner.voteLabel(), winner.mapFolder,
                 Math.max(1, durationSeconds)));
     }
 
@@ -1426,7 +1426,8 @@ public class NetworkManager {
         GamePhaseSyncPacket packet = new GamePhaseSyncPacket(
             phase,
             org.espetro.team.GameStateManager.getInstance().getCurrentMapFolder(),
-            BattlefieldContext.getObjectiveMode());
+            BattlefieldContext.getObjectiveMode(),
+            org.espetro.team.GameStateManager.getInstance().getCurrentMapDisplayName());
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             NET.send(PacketDistributor.PLAYER.with(() -> player), packet);
         }

@@ -30,6 +30,8 @@ public class GameConfig {
     private static int factionPoolSize = 6;
     private static int respawnInvincibilityTicks = 60;
     private static double mainBaseInvulnerabilityRadius = 150.0;
+    private static org.espetro.mapconfig.MainBaseRestrictedZoneConfig mainBaseRestrictedZone =
+        org.espetro.mapconfig.MainBaseRestrictedZoneConfig.defaults();
     private static double mainBaseBarrierRadius = 45.0;
     private static int mainBaseBarrierHeight = 12;
     private static int classSwitchCooldownSeconds = 0;
@@ -151,6 +153,11 @@ public class GameConfig {
         return mainBaseInvulnerabilityRadius;
     }
 
+    /** 敌方主基地禁区警告配置（支持按地图及 SEED 点位覆盖）。 */
+    public static org.espetro.mapconfig.MainBaseRestrictedZoneConfig getMainBaseRestrictedZone() {
+        return mainBaseRestrictedZone;
+    }
+
     /**
      * 主基地部署等待屏障的半边长（格）。0 或负数视为关闭屏障。
      */
@@ -270,6 +277,9 @@ public class GameConfig {
         factionLockRevealSeconds = s.factionLockRevealSeconds;
         respawnInvincibilityTicks = s.respawnInvincibilityTicks;
         mainBaseInvulnerabilityRadius = s.mainBaseInvulnerabilityRadius;
+        mainBaseRestrictedZone = s.mainBaseRestrictedZone == null
+            ? org.espetro.mapconfig.MainBaseRestrictedZoneConfig.defaults()
+            : s.mainBaseRestrictedZone;
         mainBaseBarrierRadius = s.mainBaseBarrierRadius;
         mainBaseBarrierHeight = s.mainBaseBarrierHeight;
         classSwitchCooldownSeconds = s.classSwitchCooldownSeconds;
@@ -290,9 +300,11 @@ public class GameConfig {
         battleTimeoutSeconds = s.battleTimeoutSeconds;
         // required_players is deprecated; tutorial steps are AuraTip-driven (manual).
         loaded = true;
-        Espetro.LOGGER.info("已应用活动地图 game 快照: 选边{}s 部署{}s 揭示{}s 结算{}s 原部署点无敌半径{} 换职冷却{}s 弹劾{}s/冷却{}s 战局限时{}s",
+        Espetro.LOGGER.info("已应用活动地图 game 快照: 选边{}s 部署{}s 揭示{}s 结算{}s 原部署点无敌半径{} 禁区={}({}格) 换职冷却{}s 弹劾{}s/冷却{}s 战局限时{}s",
             teamSelectSeconds, deployTimeoutSeconds, factionRevealSeconds, roundEndSeconds,
-            mainBaseInvulnerabilityRadius, classSwitchCooldownSeconds,
+            mainBaseInvulnerabilityRadius,
+            mainBaseRestrictedZone.isActive() ? "开" : "关", mainBaseRestrictedZone.radius(),
+            classSwitchCooldownSeconds,
             impeachmentVoteSeconds, impeachmentCooldownSeconds, battleTimeoutSeconds);
     }
 

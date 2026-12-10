@@ -449,8 +449,17 @@ public final class BattlefieldWorldManager {
 
     private static void collectCriticalChunks(ActiveMapConfig map, Set<ChunkPos> output) {
         if (map.spawnPoints != null) {
-            addSpawnArea(map.spawnPoints.attack, output);
-            addSpawnArea(map.spawnPoints.defend, output);
+            for (var p : map.spawnPoints.attackPoints) {
+                addSpawnArea(p, output);
+            }
+            for (var p : map.spawnPoints.defendPoints) {
+                addSpawnArea(p, output);
+            }
+        }
+        boolean vehiclesDisabled = map.esPoints != null
+            && org.espetro.team.TeamDisplayNames.isVehicleDisabled(map.esPoints.objectiveMode);
+        if (vehiclesDisabled) {
+            return;
         }
         // 两栖：舰船占用的区块一起预载，避免粘贴时同步生成区块。
         AmphibiousDeployment.collectShipChunks(map, output);
@@ -511,20 +520,28 @@ public final class BattlefieldWorldManager {
             return;
         }
 
-        // 两栖登陆：激活前粘贴舰船并合并载具点，激活后覆盖攻方出生点。
-        try {
-            AmphibiousDeployment.prepare(level.getServer(), level, map);
-            AmphibiousDeployment.applyData(map);
-        } catch (Exception e) {
-            Espetro.LOGGER.error("两栖舰船部署失败，按普通侵攻运行", e);
+        boolean vehiclesDisabled = map.esPoints != null
+            && org.espetro.team.TeamDisplayNames.isVehicleDisabled(map.esPoints.objectiveMode);
+        if (vehiclesDisabled) {
+            // 火力侦察（SEED）模式禁用载具与两栖舰船部署，主基地完全以点位配置为准
             AmphibiousDeployment.reset();
-        }
-        BattlefieldContext.activate(map);
-        try {
-            AmphibiousDeployment.applySpawnPoint();
-        } catch (Exception e) {
-            Espetro.LOGGER.error("两栖出生点覆盖失败", e);
-            AmphibiousDeployment.reset();
+            BattlefieldContext.activate(map);
+        } else {
+            // 两栖登陆：激活前粘贴舰船并合并载具点，激活后覆盖攻方出生点。
+            try {
+                AmphibiousDeployment.prepare(level.getServer(), level, map);
+                AmphibiousDeployment.applyData(map);
+            } catch (Exception e) {
+                Espetro.LOGGER.error("两栖舰船部署失败，按普通侵攻运行", e);
+                AmphibiousDeployment.reset();
+            }
+            BattlefieldContext.activate(map);
+            try {
+                AmphibiousDeployment.applySpawnPoint();
+            } catch (Exception e) {
+                Espetro.LOGGER.error("两栖出生点覆盖失败", e);
+                AmphibiousDeployment.reset();
+            }
         }
         lastLoaded = map;
         // 部署点弹药箱与主重生点补给站延迟到玩家进入战场后再放置

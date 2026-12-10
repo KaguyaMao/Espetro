@@ -15,6 +15,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MapVoteManagerTest {
 
     @Test
+    void sameFolderDifferentModesHaveIndependentWinners() {
+        assertEquals("RAAS:arena", MapVoteManager.chooseWinningVoteId(
+            Map.of("AAS:arena", 2, "RAAS:arena", 3), new Random(1)));
+        assertEquals("AAS:arena", MapVoteManager.chooseWinningVoteId(
+            Map.of("AAS:arena", 3, "RAAS:arena", 2), new Random(1)));
+    }
+
+    @Test
     void highestGlobalVoteWins() {
         ActiveMapConfig a = candidate("a");
         ActiveMapConfig b = candidate("b");

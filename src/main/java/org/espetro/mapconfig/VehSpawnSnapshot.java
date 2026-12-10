@@ -66,6 +66,10 @@ public final class VehSpawnSnapshot {
         return Collections.unmodifiableMap(copy);
     }
 
+    public static VehSpawnSnapshot empty() {
+        return new VehSpawnSnapshot(List.of(), Map.of(), Map.of(), 1, List.of());
+    }
+
     public boolean hasOutpostPoints() {
         for (List<SpawnPoint> list : outpostPointsByType.values()) {
             if (list != null && !list.isEmpty()) {

@@ -7,6 +7,7 @@ import net.minecraft.world.entity.EntityType;
 import org.espetro.Espetro;
 import org.espetro.team.FactionDataLoader;
 import org.espetro.team.FactionDataProvider;
+import org.espetro.team.RoundOpeningRules;
 import org.espetro.mapconfig.ActiveMapConfig;
 import org.espetro.mapconfig.VehSpawnSnapshot;
 
@@ -105,10 +106,8 @@ public class VehicleConfig {
         public boolean canChangeClass() { return supplyVeh || fightVeh; }
 
         public int initialDeployDelaySeconds(String team) {
-            if ("DEFEND".equalsIgnoreCase(team)) {
-                return Math.max(0, initialDeployDelayDefendSeconds);
-            }
-            return Math.max(0, initialDeployDelayAttackSeconds);
+            return Math.max(0, RoundOpeningRules.forTeam(team,
+                initialDeployDelayAttackSeconds, initialDeployDelayDefendSeconds));
         }
 
         public VehicleTypeConfig(int max, int respawnMinutes) {
@@ -175,10 +174,8 @@ public class VehicleConfig {
         }
 
         public int initialDeployDelaySeconds(String team) {
-            if ("DEFEND".equalsIgnoreCase(team)) {
-                return Math.max(0, initialDeployDelayDefendSeconds);
-            }
-            return Math.max(0, initialDeployDelayAttackSeconds);
+            return Math.max(0, RoundOpeningRules.forTeam(team,
+                initialDeployDelayAttackSeconds, initialDeployDelayDefendSeconds));
         }
 
         @Nullable
@@ -262,6 +259,12 @@ public class VehicleConfig {
         FactionDataLoader loader = FactionDataProvider.getOrCreateLoader();
         String tier = FactionDataLoader.tierForMapSize(map.mapSize());
         FactionDataLoader.setActiveTier(tier);
+        if (map.esPoints != null
+            && org.espetro.team.TeamDisplayNames.isVehicleDisabled(map.esPoints.objectiveMode)) {
+            Espetro.LOGGER.info("[载具注册] 地图 {} 处于火力侦察（SEED）模式：已禁用全部载具与车辆",
+                map.displayName);
+            return;
+        }
         String environment = map.environment();
         Espetro.LOGGER.info("[载具注册] 地图 {} 尺寸档位 {}，环境 {}",
             map.displayName, tier, environment);
