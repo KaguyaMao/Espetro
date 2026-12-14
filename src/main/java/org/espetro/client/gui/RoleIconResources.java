@@ -10,18 +10,29 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * 解析职业图标：优先磁盘 {@code IconImage} 完整路径，否则 jar 内 roles 短名。
  */
-final class RoleIconResources {
+public final class RoleIconResources {
     static final int TEXTURE_SIZE = 128;
 
+    private static final Pattern SLUG_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_/-]*");
+    private static final Pattern MULTI_UNDERSCORE = Pattern.compile("_+");
     private static final Map<String, ResourceLocation> DISK_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> DISK_FAILED = new ConcurrentHashMap<>();
+    /** 缓存已查询的资源包 slug（含未命中），避免每渲染帧重复正则与 ResourceManager 查找。 */
+    private static final Map<String, Optional<ResourceLocation>> SLUG_CACHE = new ConcurrentHashMap<>();
 
     private RoleIconResources() {
+    }
+
+    /** 资源包重载时清空资源包图标查找缓存。 */
+    public static void clearResourceCache() {
+        SLUG_CACHE.clear();
     }
 
     /** 部署/记分板：路径优先，失败回退 slug。 */
@@ -114,19 +125,29 @@ final class RoleIconResources {
                 sb.append(Character.toLowerCase(c));
             }
         }
-        return sb.toString().replaceAll("_+", "_");
+        return MULTI_UNDERSCORE.matcher(sb.toString()).replaceAll("_");
     }
 
     static ResourceLocation resolveSlug(String icon) {
-        if (icon == null || icon.isBlank() || icon.contains("..")
-                || !icon.matches("[a-z0-9][a-z0-9_/-]*")) {
+        if (icon == null || icon.isBlank() || icon.contains("..")) {
+            return null;
+        }
+        Optional<ResourceLocation> cached = SLUG_CACHE.get(icon);
+        if (cached != null) {
+            return cached.orElse(null);
+        }
+        if (!SLUG_PATTERN.matcher(icon).matches()) {
+            SLUG_CACHE.put(icon, Optional.empty());
             return null;
         }
         ResourceLocation location = ResourceLocation.fromNamespaceAndPath(
             "espetro", "textures/gui/roles/" + icon + ".png");
-        return Minecraft.getInstance().getResourceManager().getResource(location).isPresent()
-            ? location
-            : null;
+        Optional<ResourceLocation> resolved =
+            Minecraft.getInstance().getResourceManager().getResource(location).isPresent()
+                ? Optional.of(location)
+                : Optional.empty();
+        SLUG_CACHE.put(icon, resolved);
+        return resolved.orElse(null);
     }
 
     static ResourceLocation resolveDiskPath(String pathText) {

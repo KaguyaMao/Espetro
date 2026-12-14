@@ -7,6 +7,9 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
+import org.esradial.es.client.ui.EsPaint;
+
+import java.util.regex.Pattern;
 
 /**
  * Immediate-mode primitives for Espetro's minimal translucent glass UI.
@@ -24,6 +27,8 @@ public final class UiPaint {
     public static final ResourceLocation NOISE =
         new ResourceLocation("espetro", "textures/gui/ui/noise.png");
 
+    private static final Pattern LEGACY_COLOR_PATTERN = Pattern.compile("(?i)\u00a7[0-9a-f]");
+    private static final Pattern LEGACY_FORMAT_PATTERN = Pattern.compile("(?i)\u00a7[0-9a-fk-or]");
     private static final int MAX_RADIUS = 24;
     /** 缓存每个切角尺寸的逐行内缩量（45° 直线切角，不是圆弧）。 */
     private static final int[][] INSETS = new int[MAX_RADIUS + 1][];
@@ -122,42 +127,21 @@ public final class UiPaint {
         }
     }
 
-    /** 圆形实心（轮盘中心、状态点、图标底）。 */
+    /** 圆形实心（委托共享底座 GPU 单批顶点提交，消除逐行软件扫描）。 */
     public static void circle(GuiGraphics graphics, int centerX, int centerY, int radius, int color) {
         if (!UiTheme.visible(color) || radius <= 0) {
             return;
         }
-        for (int dy = -radius; dy <= radius; dy++) {
-            int half = (int) Math.round(Math.sqrt((double) radius * radius - (double) dy * dy));
-            if (half <= 0) {
-                continue;
-            }
-            graphics.fill(centerX - half, centerY + dy, centerX + half, centerY + dy + 1, color);
-        }
+        EsPaint.filledCircle(graphics, centerX, centerY, radius, Math.max(16, Math.min(64, radius * 3)), color);
     }
 
-    /** 1px 圆环。 */
+    /** 1px 圆环（委托共享底座 GPU 单批环形顶点提交）。 */
     public static void ring(GuiGraphics graphics, int centerX, int centerY, int radius, int color) {
         if (!UiTheme.visible(color) || radius <= 0) {
             return;
         }
-        for (int dy = -radius; dy <= radius; dy++) {
-            int outer = (int) Math.round(Math.sqrt((double) radius * radius - (double) dy * dy));
-            int innerRadius = radius - 1;
-            int inner = innerRadius <= 0 ? -1
-                : (int) Math.round(Math.sqrt(Math.max(0.0D,
-                    (double) innerRadius * innerRadius - (double) dy * dy)));
-            if (outer <= 0) {
-                continue;
-            }
-            int y = centerY + dy;
-            if (inner <= 0) {
-                graphics.fill(centerX - outer, y, centerX + outer, y + 1, color);
-            } else {
-                graphics.fill(centerX - outer, y, centerX - inner, y + 1, color);
-                graphics.fill(centerX + inner, y, centerX + outer, y + 1, color);
-            }
-        }
+        EsPaint.arcRing(graphics, centerX, centerY, Math.max(0f, radius - 1f), radius,
+            0.0, Math.PI * 2.0, Math.max(16, Math.min(64, radius * 3)), color);
     }
 
     /** 1px 矩形框（最常用的"技术图纸"框）。 */
@@ -359,7 +343,7 @@ public final class UiPaint {
      * 是为了将来若再换浅色主题时，只需在这里改一张映射表而不用逐屏改文案。
      */
     public static String retone(String value) {
-        return value == null ? "" : value.replaceAll("(?i)\u00a7[0-9a-f]", "");
+        return value == null ? "" : LEGACY_COLOR_PATTERN.matcher(value).replaceAll("");
     }
 
     /** Resolve legacy colors into the active palette; preserve emphasis and resets. */
@@ -447,9 +431,13 @@ public final class UiPaint {
         textScaled(graphics, value, rightX - textWidth, y, color, scale, false);
     }
 
-    /** 带字距的文本（全大写拉丁微标签；中日韩字符请用普通文本）。 */
+    /** 带字距的文本（spacing == 0 时快速走整串渲染，杜绝逐字符 pushPose 开销）。 */
     public static void textSpaced(GuiGraphics graphics, String value, int x, int y, int color,
                                   float scale, int spacing, boolean shadow) {
+        if (spacing == 0) {
+            textScaled(graphics, value, x, y, color, scale, shadow);
+            return;
+        }
         var font = Minecraft.getInstance().font;
         float[] cursor = {x};
         themed(value, color).visit((style, part) -> {
@@ -483,7 +471,10 @@ public final class UiPaint {
         if (value == null || value.isEmpty()) {
             return 0;
         }
-        String plain = value.replaceAll("(?i)\u00a7[0-9a-fk-or]", "");
+        if (spacing == 0) {
+            return font.width(themed(value, UiTheme.TEXT));
+        }
+        String plain = LEGACY_FORMAT_PATTERN.matcher(value).replaceAll("");
         int count = plain.codePointCount(0, plain.length());
         return font.width(themed(value, UiTheme.TEXT)) + spacing * Math.max(0, count - 1);
     }

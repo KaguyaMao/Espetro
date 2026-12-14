@@ -20,8 +20,22 @@ import java.util.zip.CRC32;
 public final class TaczGunPackSyncCompat {
     private static final String COMMON_ASSETS_MANAGER = "com.tacz.guns.resource.CommonAssetsManager";
     private static final int MAX_CHUNK_BYTES = 700_000;
+    /** 缓存上一次编译好的枪包分片载荷，避免多人登录时为每个玩家重复执行完整序列化与 CRC32。 */
+    private static final Object CACHE_LOCK = new Object();
+    private static Object cachedRawRef;
+    private static int cachedEntryCount = -1;
+    private static PreparedSync cachedSync;
 
     private TaczGunPackSyncCompat() {
+    }
+
+    /** 主动清空分片缓存（热重载或测试隔离时使用）。 */
+    public static void invalidateCache() {
+        synchronized (CACHE_LOCK) {
+            cachedRawRef = null;
+            cachedEntryCount = -1;
+            cachedSync = null;
+        }
     }
 
     /**
@@ -29,9 +43,11 @@ public final class TaczGunPackSyncCompat {
      * original implementation when this compatibility layer cannot inspect the cache.
      */
     public static boolean sendChunked(OnDatapackSyncEvent event) {
+        // event.getPlayer() == null 表示全局 /reload，需要强制刷新缓存；单人登录直接复用。
+        boolean forceRefresh = event.getPlayer() == null;
         PreparedSync prepared;
         try {
-            prepared = prepare();
+            prepared = prepare(forceRefresh);
         } catch (ReflectiveOperationException | RuntimeException | java.io.IOException e) {
             Espetro.LOGGER.error("Unable to prepare chunked TaCZ gun-pack synchronization", e);
             return false;
@@ -56,7 +72,7 @@ public final class TaczGunPackSyncCompat {
         return true;
     }
 
-    private static PreparedSync prepare()
+    private static PreparedSync prepare(boolean forceRefresh)
         throws ReflectiveOperationException, java.io.IOException {
         Class<?> managerClass = Class.forName(COMMON_ASSETS_MANAGER);
         Method getInstance = managerClass.getMethod("getInstance");
@@ -66,14 +82,47 @@ public final class TaczGunPackSyncCompat {
         }
         Method getNetworkCache = managerClass.getMethod("getNetworkCache");
         Object rawCache = getNetworkCache.invoke(manager);
+        return prepareFromRawCache(rawCache, forceRefresh);
+    }
+
+    /** 包级可测入口：按底层缓存对象引用与条目总数复用已分片载荷，仅重载或变更时重新编码。 */
+    static PreparedSync prepareFromRawCache(Object rawCache, boolean forceRefresh)
+        throws java.io.IOException {
+        int entryCount = countEntries(rawCache);
+        if (!forceRefresh) {
+            synchronized (CACHE_LOCK) {
+                if (cachedSync != null && cachedRawRef == rawCache && cachedEntryCount == entryCount) {
+                    return cachedSync;
+                }
+            }
+        }
         Map<String, Map<String, String>> cache = normalizeCache(rawCache);
         byte[] payload = TaczGunPackSyncPayload.encode(cache);
         List<byte[]> chunks = TaczGunPackSyncPayload.split(payload, MAX_CHUNK_BYTES);
         CRC32 crc = new CRC32();
         crc.update(payload);
+        PreparedSync fresh = new PreparedSync(payload.length, crc.getValue(), List.copyOf(chunks));
+        synchronized (CACHE_LOCK) {
+            cachedRawRef = rawCache;
+            cachedEntryCount = entryCount;
+            cachedSync = fresh;
+        }
         Espetro.LOGGER.info("TaCZ gun-pack cache prepared: {} bytes in {} chunk(s)",
             payload.length, chunks.size());
-        return new PreparedSync(payload.length, crc.getValue(), chunks);
+        return fresh;
+    }
+
+    private static int countEntries(Object rawCache) {
+        if (!(rawCache instanceof Map<?, ?> outer)) {
+            return -1;
+        }
+        int total = outer.size();
+        for (Object value : outer.values()) {
+            if (value instanceof Map<?, ?> inner) {
+                total += inner.size();
+            }
+        }
+        return total;
     }
 
     private static void sendToPlayer(ServerPlayer player, PreparedSync prepared) {
@@ -113,6 +162,6 @@ public final class TaczGunPackSyncCompat {
         return normalized;
     }
 
-    private record PreparedSync(int payloadLength, long checksum, List<byte[]> chunks) {
+    record PreparedSync(int payloadLength, long checksum, List<byte[]> chunks) {
     }
 }

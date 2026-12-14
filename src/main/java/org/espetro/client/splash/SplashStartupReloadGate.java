@@ -10,6 +10,8 @@ public final class SplashStartupReloadGate {
     private final CompletableFuture<Void> released = new CompletableFuture<>();
     private boolean claimed;
     private boolean releaseAfterSwap;
+    /** 释放完成后置为 true，避免游戏正常运行期间每帧 SwapBuffers 竞争 synchronized 锁。 */
+    private volatile boolean done;
 
     public static <T> CompletableFuture<T> holdStartup(CompletableFuture<T> initial) {
         return INSTANCE.hold(initial);
@@ -23,6 +25,7 @@ public final class SplashStartupReloadGate {
         claimed = true;
         // Fail open even if no rendering hook is reached or third-party startup fails.
         released.completeOnTimeout(null, 20, TimeUnit.SECONDS);
+        released.whenComplete((ignored, err) -> done = true);
         LOGGER.info("[启动视频] Startup reload apply deferred; preparation remains asynchronous");
         return initial.thenCombine(released, (value, ignored) -> value);
     }
@@ -30,11 +33,15 @@ public final class SplashStartupReloadGate {
     synchronized void requestRelease() { releaseAfterSwap = true; }
 
     void releaseAfterSwap() {
+        if (done) return;
         synchronized (this) {
             if (!releaseAfterSwap) return;
             releaseAfterSwap = false;
         }
         // Complete outside the lock: callbacks can enqueue or run reload tasks immediately.
-        if (released.complete(null)) LOGGER.info("[启动视频] Loading page presented; startup reload apply released");
+        if (released.complete(null)) {
+            done = true;
+            LOGGER.info("[启动视频] Loading page presented; startup reload apply released");
+        }
     }
 }

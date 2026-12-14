@@ -141,7 +141,10 @@ public class EspetroClient {
     private static void registerReloadListeners(
             net.minecraftforge.client.event.RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((net.minecraft.server.packs.resources.ResourceManagerReloadListener)
-            resourceManager -> org.espetro.client.gui.FobSupplyHud.onResourceReload());
+            resourceManager -> {
+                org.espetro.client.gui.FobSupplyHud.onResourceReload();
+                org.espetro.client.gui.RoleIconResources.clearResourceCache();
+            });
     }
 
     private static void onClientTick(net.minecraftforge.event.TickEvent.ClientTickEvent event) {
@@ -254,6 +257,7 @@ public class EspetroClient {
         org.espetro.client.FortificationWandOverlay.clear();
         org.espetro.client.vehicle.ClientFriendlyVehicles.clear();
         org.espetro.client.vehicle.VehicleInteractionState.clear();
+        org.espetro.client.gui.VehicleSupplyHud.clear();
     }
 
     /**

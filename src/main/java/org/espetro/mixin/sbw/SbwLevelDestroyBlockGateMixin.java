@@ -36,7 +36,7 @@ public abstract class SbwLevelDestroyBlockGateMixin {
         at = @At("HEAD"), cancellable = true, require = 0)
     private void espetro$gateSbwDestroyBlock(BlockPos pos, boolean drop, Entity entity, int recursionLeft,
                                              CallbackInfoReturnable<Boolean> cir) {
-        if (SuperbWarfareBlockGate.shouldGateDestroyBlock((Level) (Object) this, pos)) {
+        if (SuperbWarfareBlockGate.shouldGateDestroyBlock((Level) (Object) this, pos, entity)) {
             cir.setReturnValue(false);
         }
     }

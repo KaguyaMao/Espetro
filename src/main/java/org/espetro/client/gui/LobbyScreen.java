@@ -1874,13 +1874,7 @@ public final class LobbyScreen extends EspetroMenuScreen {
     }
 
     private static void line(GuiGraphics gui, int x0, int y0, int x1, int y1, int tint) {
-        int length = Math.min(2048, Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)));
-        for (int i = 0; i <= length; i++) {
-            double f = (double) i / Math.max(1, length);
-            int x = (int) Math.round(x0 + f * (x1 - x0));
-            int y = (int) Math.round(y0 + f * (y1 - y0));
-            gui.fill(x, y, x + 1, y + 1, tint);
-        }
+        org.esradial.es.client.ui.EsPaint.line(gui, x0, y0, x1, y1, 1.0f, tint);
     }
 
     private void drawReplay(GuiGraphics gui) {

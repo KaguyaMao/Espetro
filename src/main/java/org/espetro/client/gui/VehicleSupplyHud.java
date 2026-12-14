@@ -17,6 +17,7 @@ import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.client.event.RenderGuiEvent;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.espetro.network.VehicleSupplySyncPacket;
 
@@ -42,6 +43,29 @@ public final class VehicleSupplyHud {
 
     private static boolean registered;
     private static boolean centerHook;
+    /** 20Hz 客户端 tick 采样缓存，避免在 60~240Hz 渲染帧里重复执行 3D 实体射线检测。 */
+    private static boolean crosshairOnFriendlyVehicle;
+
+    public static void clear() {
+        crosshairOnFriendlyVehicle = false;
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.player == null || mc.level == null
+            || mc.options.hideGui || mc.screen != null
+            || mc.player.getVehicle() != null
+            || VehicleWheelController.isWheelActive()) {
+            crosshairOnFriendlyVehicle = false;
+            return;
+        }
+        Entity target = findLookedAtVehicle(mc);
+        Entity root = target == null ? null : target.getRootVehicle();
+        crosshairOnFriendlyVehicle = root != null
+            && org.espetro.client.vehicle.ClientFriendlyVehicles.contains(root.getUUID());
+    }
 
     public static void register() {
         if (registered) return;
@@ -140,11 +164,7 @@ public final class VehicleSupplyHud {
     // ==================== 准心提示 ====================
 
     private static void drawCrosshairHint(GuiGraphics graphics, Minecraft mc) {
-        Entity target = findLookedAtVehicle(mc);
-        if (target == null) return;
-        Entity root = target.getRootVehicle();
-        if (root == null) return;
-        if (!org.espetro.client.vehicle.ClientFriendlyVehicles.contains(root.getUUID())) return;
+        if (!crosshairOnFriendlyVehicle) return;
         int cx = mc.getWindow().getGuiScaledWidth() / 2;
         int cy = mc.getWindow().getGuiScaledHeight() / 2;
         String hint = "按 " + VehicleWheelController.interactKeyName() + " 来互动";

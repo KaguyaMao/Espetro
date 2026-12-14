@@ -74,7 +74,9 @@ public final class LeaderOverheadRenderer {
         float pt = event.getPartialTick();
 
         java.util.Map<Integer, VehicleEntry> veh = new java.util.HashMap<>();
+        java.util.List<SquadLabelDraw> pendingLabels = new java.util.ArrayList<>();
 
+        // 阶段 1：合批写入所有图标顶点，不打断同一纹理的合批；小队数字留到图标提交后再统一绘制。
         for (Player p : mc.level.players()) {
             if (p == mc.player || p.isSpectator() || p.isInvisible() || !p.isAlive()) continue;
             OverheadInfo info = resolve(p);
@@ -90,16 +92,28 @@ public final class LeaderOverheadRenderer {
                 if (e == null || nr < e.rank || (nr == e.rank && info.squadId < e.info.squadId))
                     veh.put(vid, new VehicleEntry(info, nr));
             } else {
-                render(ps, buf, p, pt, info, camera);
+                renderIcon(ps, buf, p, pt, info, camera, pendingLabels);
             }
         }
         for (var e : veh.entrySet()) {
             Entity v = mc.level.getEntity(e.getKey());
-            if (v != null) render(ps, buf, v, pt, e.getValue().info, camera);
+            if (v != null) renderIcon(ps, buf, v, pt, e.getValue().info, camera, pendingLabels);
         }
-        // 医疗兵：倒地队友头顶的伤员标识（全距离可见）
+        // 医疗兵：倒地队友头顶的伤员标识（同样合批提交）
         renderWoundedAllies(ps, buf, pt, camera);
         buf.endBatch();
+
+        // 阶段 2：在全部图标落盘后再批量渲染小队编号，确保数字始终覆盖图标且大幅降低 DrawCall。
+        if (!pendingLabels.isEmpty()) {
+            for (SquadLabelDraw label : pendingLabels) {
+                ps.pushPose();
+                ps.translate(label.dx, label.dy, label.dz);
+                ps.mulPose(camera.rotation());
+                renderSquadNumber(ps, buf, label.displayId);
+                ps.popPose();
+            }
+            buf.endBatch();
+        }
     }
 
     private static OverheadInfo resolve(Player p) {
@@ -119,9 +133,10 @@ public final class LeaderOverheadRenderer {
         return null;
     }
 
-    /** 仿 vanilla renderNameTag：push → translate → mulPose(cameraOrientation) → scale → draw → pop */
-    private static void render(PoseStack ps, MultiBufferSource.BufferSource buf,
-                               Entity entity, float pt, OverheadInfo info, Camera camera) {
+    /** 仅写入图标顶点（不逐个 flush），若为小队长则记录数字坐标留待第二阶段统一绘制。 */
+    private static void renderIcon(PoseStack ps, MultiBufferSource.BufferSource buf,
+                                   Entity entity, float pt, OverheadInfo info, Camera camera,
+                                   java.util.List<SquadLabelDraw> pendingLabels) {
         double x = entity.xo + (entity.getX() - entity.xo) * pt;
         double baseY = entity.yo + (entity.getY() - entity.yo) * pt;
         // 其它小队的火力组长/组员统一显示"小蓝色标"：小一号，并放到普通成员高度
@@ -133,32 +148,25 @@ public final class LeaderOverheadRenderer {
             : entity.getBbHeight() + 1.0);
         double z = entity.zo + (entity.getZ() - entity.zo) * pt;
 
+        double dx = x - camera.getPosition().x;
+        double dy = y - camera.getPosition().y;
+        double dz = z - camera.getPosition().z;
+
         ResourceLocation icon = textureFor(info);
         ps.pushPose();
-        ps.translate(x - camera.getPosition().x, y - camera.getPosition().y, z - camera.getPosition().z);
+        ps.translate(dx, dy, dz);
         ps.mulPose(camera.rotation());
 
         // == PNG 画框 ==
-        ps.pushPose();
-        // 保持正向缩放以维持顶点绕序；通过 UV 水平翻转修正镜像，避免被背面剔除。
         RenderType iconLayer = RenderType.textSeeThrough(icon);
-        // 普通成员标识与其它小队的小蓝标都是小号（队长标识的一半）
         float half = (info.type == T.MEMBER || smallAllyMarker) ? HALF_MEMBER : HALF;
         ps.scale(half, half, 1f);
         quadFlippedX(buf.getBuffer(iconLayer), ps.last().pose(), UiTheme.TEXTURE_WHITE);
         ps.popPose();
-        // 先提交不透明图标，再把数字写入字体缓冲，确保数字最终覆盖在图标上。
-        buf.endBatch(iconLayer);
 
-        // == 小队编号：居中叠在队长画框前方，按位数缩放且始终略小于画框 ==
         if (info.type == T.SQUAD_LEADER) {
-            renderSquadNumber(ps, buf, info.displayId);
-            // 关键：字体与图标是不同 RenderType，而 BufferSource.endBatch()（无参）只 flush
-            // lastState；这里必须立刻 flush 一次（此刻 lastState 正是字体层），否则后续任何
-            // 标识 getBuffer(图标层) 都会把 lastState 顶掉，字体层永远不落盘 → 数字不可见。
-            buf.endBatch();
+            pendingLabels.add(new SquadLabelDraw(dx, dy, dz, info.displayId));
         }
-        ps.popPose();
     }
 
     /**
@@ -189,11 +197,8 @@ public final class LeaderOverheadRenderer {
             ps.pushPose();
             ps.translate(x - camera.getPosition().x, y - camera.getPosition().y, z - camera.getPosition().z);
             ps.mulPose(camera.rotation());
-            ps.pushPose();
             ps.scale(WOUNDED_HALF, WOUNDED_HALF, 1f);
             quadFlippedX(buf.getBuffer(layer), ps.last().pose(), WOUNDED_COLOR);
-            ps.popPose();
-            buf.endBatch(layer);
             ps.popPose();
         }
     }
@@ -268,5 +273,8 @@ public final class LeaderOverheadRenderer {
     private static class VehicleEntry {
         final OverheadInfo info; final int rank;
         VehicleEntry(OverheadInfo i, int r) { info = i; rank = r; }
+    }
+
+    private record SquadLabelDraw(double dx, double dy, double dz, int displayId) {
     }
 }

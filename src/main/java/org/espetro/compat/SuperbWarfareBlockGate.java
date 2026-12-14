@@ -186,12 +186,27 @@ public final class SuperbWarfareBlockGate {
      * @return true 表示应当取消这次方块破坏
      */
     public static boolean shouldGateDestroyBlock(Level level, BlockPos pos) {
+        return shouldGateDestroyBlock(level, pos, null);
+    }
+
+    /**
+     * 判断一次 {@code Level#destroyBlock(BlockPos, boolean, Entity, int)} 是否要被白名单拦下。
+     *
+     * <p>低成本快速短路：客户端调用、非 SBW/投射物实体发起的破坏、空气及白名单方块直接放行，
+     * 仅对剩余可疑调用执行 {@link StackWalker} 深度帧检查。</p>
+     */
+    public static boolean shouldGateDestroyBlock(Level level, BlockPos pos, Entity destroyer) {
         try {
-            if (level == null || pos == null) {
+            if (level == null || pos == null || level.isClientSide) {
+                return false;
+            }
+            if (destroyer != null
+                && !(destroyer instanceof net.minecraft.world.entity.projectile.Projectile)
+                && !isSbwClass(destroyer)) {
                 return false;
             }
             BlockState state = level.getBlockState(pos);
-            if (isAllowed(state)) {
+            if (state.isAir() || isAllowed(state)) {
                 return false;
             }
             // 只有卓越前线发起的破坏才介入（玩家/其它模组的破坏流程完全不碰）。
