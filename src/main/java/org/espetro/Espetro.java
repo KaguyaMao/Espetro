@@ -99,11 +99,12 @@ public class Espetro {
     private static MinecraftServer serverInstance;
 
     // 快捷键 (客户端专用，使用 Object 类型避免服务端加载问题)
-    public static Object KEY_TEAM;   // K - 队伍选择
-    public static Object KEY_CLASS;  // J - 职业选择
+    public static Object KEY_TEAM;   // Caps Lock - 战术面板/队伍选择
+    public static Object KEY_CLASS;  // Caps Lock - 战术面板/职业选择
     public static Object KEY_SKILL;  // Y - 指挥官技能
-    public static Object KEY_RADIAL; // 长按战术交互轮盘
+    public static Object KEY_RADIAL; // T - 长按战术交互轮盘
     public static Object KEY_FORT_ROTATE; // R - 工事预览顺时针旋转 90°
+    public static Object KEY_DISMISS_TIP; // Y - 关闭局内小贴士
 
     public Espetro() {
         ensureKubeJSDefaultScriptsIfLoaded();
@@ -330,6 +331,10 @@ public class Espetro {
                 NetworkManager.NET.send(
                     net.minecraftforge.network.PacketDistributor.PLAYER.with(() -> serverPlayer),
                     org.espetro.network.FortificationCatalogPacket.forPlayer(serverPlayer));
+                // 同步局内小贴士配置并触发首次入服提示
+                org.espetro.tips.InGameTipService.syncConfigToPlayer(serverPlayer);
+                org.espetro.tips.InGameTipService.trigger(serverPlayer,
+                    org.espetro.tips.InGameTipIds.FIRST_JOIN_SERVER);
                 // 指挥官断线重连恢复（仅 BATTLE / DEPLOYING 阶段尝试）
                 if (phase == GamePhase.BATTLE || phase == GamePhase.DEPLOYING) {
                     CommanderGovernanceManager.getInstance().tryRestoreCommanderOnRejoin(serverPlayer);
@@ -474,6 +479,7 @@ public class Espetro {
             disableNaturalRegeneration(event.getServer());
             ServerRuntimeMaintenance.getInstance().reset();
             org.espetro.bastion.FortificationConfig.loadServerConfig();
+            org.espetro.tips.InGameTipService.loadOrReload(event.getServer());
             org.espetro.bastion.FobSupplyTracker.clearAll();
             // 初始化并冻结所有外部配置（仅此一次）
             loadStartupConfigs(event.getServer());

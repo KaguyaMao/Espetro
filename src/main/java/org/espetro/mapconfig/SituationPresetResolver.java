@@ -31,6 +31,7 @@ public final class SituationPresetResolver {
         String laneId,
         @Nullable SpawnPointsSnapshot spawnPointsOverride,
         @Nullable MainBaseRestrictedZoneConfig restrictedZoneOverride,
+        @Nullable MainBaseInvulnerabilityZoneConfig invulnerabilityOverride,
         String displayLabel
     ) {
         public ResolvedPreset(
@@ -38,9 +39,20 @@ public final class SituationPresetResolver {
             String presetFile,
             String laneId,
             @Nullable SpawnPointsSnapshot spawnPointsOverride,
+            @Nullable MainBaseRestrictedZoneConfig restrictedZoneOverride,
             String displayLabel
         ) {
-            this(mode, presetFile, laneId, spawnPointsOverride, null, displayLabel);
+            this(mode, presetFile, laneId, spawnPointsOverride, restrictedZoneOverride, null, displayLabel);
+        }
+
+        public ResolvedPreset(
+            String mode,
+            String presetFile,
+            String laneId,
+            @Nullable SpawnPointsSnapshot spawnPointsOverride,
+            String displayLabel
+        ) {
+            this(mode, presetFile, laneId, spawnPointsOverride, null, null, displayLabel);
         }
     }
 
@@ -283,14 +295,21 @@ public final class SituationPresetResolver {
         }
         SpawnPointsSnapshot override = null;
         MainBaseRestrictedZoneConfig zoneOverride = null;
+        MainBaseInvulnerabilityZoneConfig invulnerabilityOverride = null;
         if (ESPointsMapSnapshot.MODE_SEED.equals(mode)) {
             override = SpawnPointsSnapshot.parseOptionalOverride(file.root, map.spawnPoints);
             MainBaseRestrictedZoneConfig mapZone = map.game != null
                 ? map.game.mainBaseRestrictedZone : MainBaseRestrictedZoneConfig.defaults();
             zoneOverride = MainBaseRestrictedZoneConfig.parseOptionalOverride(file.root, mapZone);
+            double mapInvulnerabilityRadius = map.game != null
+                ? map.game.mainBaseInvulnerabilityRadius
+                : MainBaseInvulnerabilityZoneConfig.DEFAULT_RADIUS;
+            invulnerabilityOverride = MainBaseInvulnerabilityZoneConfig.parseOptionalOverride(
+                file.root, mapInvulnerabilityRadius);
         }
         String label = laneId.isEmpty() ? file.stem : (file.stem + ":" + laneId);
-        return new ResolvedPreset(mode, file.fileName, laneId, override, zoneOverride, label);
+        return new ResolvedPreset(mode, file.fileName, laneId, override, zoneOverride,
+            invulnerabilityOverride, label);
     }
 
     private static void validateLane(PresetFile target, String laneId) {

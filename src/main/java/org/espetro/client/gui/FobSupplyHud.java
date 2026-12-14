@@ -84,7 +84,11 @@ public final class FobSupplyHud {
             && habStatus == packet.getHabStatus()) {
             return;
         }
+        boolean wasInRange = inRange;
         inRange = true;
+        if (!wasInRange) {
+            InGameTipManager.triggerClient(org.espetro.tips.InGameTipIds.FIRST_ENTER_FOB);
+        }
         if (ammunition != nextAmmunition) ammoText = Integer.toString(nextAmmunition);
         if (construction != nextConstruction) constructionText = Integer.toString(nextConstruction);
         construction = nextConstruction;

@@ -10,6 +10,7 @@ import org.espetro.command.EspetroCommand;
 import org.espetro.mapconfig.ActiveMapConfig;
 import org.espetro.mapconfig.BattlefieldContext;
 import org.espetro.mapconfig.ESPointsMapSnapshot;
+import org.espetro.mapconfig.MainBaseInvulnerabilityZoneConfig;
 import org.espetro.mapconfig.SituationPresetResolver;
 import org.espetro.mapconfig.SpawnPointsSnapshot;
 import org.espetro.vehicle.VehicleConfig;
@@ -151,6 +152,56 @@ class SeedModeAndSituationSetTest {
     }
 
     @Test
+    void seedPresetParsesInvulnerabilityOverrideAndDeployPhaseSkip() {
+        // 1. SEED 专用顶层对象覆盖无敌区半径
+        var dedicated = JsonParser.parseString("""
+            {
+              "modes": ["SEED"],
+              "seedMainBaseInvulnerabilityZone": { "enabled": true, "radius": 10.0 }
+            }
+            """).getAsJsonObject();
+        var dedicatedConfig = MainBaseInvulnerabilityZoneConfig.parseOptionalOverride(dedicated, 150.0);
+        assertNotNull(dedicatedConfig);
+        assertTrue(dedicatedConfig.isActive());
+        assertEquals(10.0, dedicatedConfig.radius());
+        assertEquals(10.0, dedicatedConfig.effectiveRadius());
+
+        // 2. 顶层简写字段
+        var shorthand = JsonParser.parseString("""
+            {"modes": ["SEED"], "seed_main_base_invulnerability_radius": 25}
+            """).getAsJsonObject();
+        var shorthandConfig = MainBaseInvulnerabilityZoneConfig.parseOptionalOverride(shorthand, 150.0);
+        assertNotNull(shorthandConfig);
+        assertEquals(25.0, shorthandConfig.radius());
+        assertEquals(25.0, shorthandConfig.effectiveRadius());
+
+        // 3. seed 节点内嵌对象 + enabled=false 关闭无敌区（生效半径 0）
+        var disabled = JsonParser.parseString("""
+            {
+              "modes": ["SEED"],
+              "seed": { "main_base_invulnerability": { "enabled": false, "radius": 30 } }
+            }
+            """).getAsJsonObject();
+        var disabledConfig = MainBaseInvulnerabilityZoneConfig.parseOptionalOverride(disabled, 150.0);
+        assertNotNull(disabledConfig);
+        assertFalse(disabledConfig.isActive());
+        assertEquals(0.0, disabledConfig.effectiveRadius());
+
+        // 4. 未配置时返回 null（沿用地图 game.json）
+        var none = JsonParser.parseString("""
+            {"modes": ["SEED"], "plannedPoints": []}
+            """).getAsJsonObject();
+        assertNull(MainBaseInvulnerabilityZoneConfig.parseOptionalOverride(none, 150.0));
+
+        // 5. SEED 无部署阶段，AAS/RAAS 保持原有部署流程
+        assertTrue(GameStateManager.skipsDeployPhase("SEED"));
+        assertTrue(GameStateManager.skipsDeployPhase(" seed "));
+        assertFalse(GameStateManager.skipsDeployPhase("AAS"));
+        assertFalse(GameStateManager.skipsDeployPhase("RAAS"));
+        assertFalse(GameStateManager.skipsDeployPhase(null));
+    }
+
+    @Test
     void situationSetResolvesSeedPresetMainBasesVehiclesAndFactions(@TempDir Path root) throws Exception {
         Path mapDir = createMinimalMapTemplate(root.resolve("EsWorld").resolve("valley"));
         Path pointsDir = Files.createDirectories(mapDir.resolve("Points"));
@@ -161,6 +212,7 @@ class SeedModeAndSituationSetTest {
                 "ATTACK": { "x": 30.5, "y": 64, "z": 5.5, "yaw": 90, "name": "Seed基地A" },
                 "DEFEND": { "x": -30.5, "y": 64, "z": -5.5, "yaw": -90, "name": "Seed基地B" }
               },
+              "seedMainBaseInvulnerabilityZone": { "enabled": true, "radius": 10.0 },
               "raas": {
                 "points": [
                   {"id":"center","pos1":[0,60,0],"pos2":[8,70,8]}
@@ -206,18 +258,22 @@ class SeedModeAndSituationSetTest {
         assertNotNull(seedResolved.spawnPointsOverride());
         assertEquals(30.5, seedResolved.spawnPointsOverride().attack.x());
         assertEquals(-30.5, seedResolved.spawnPointsOverride().defend.x());
+        assertNotNull(seedResolved.invulnerabilityOverride());
+        assertEquals(10.0, seedResolved.invulnerabilityOverride().effectiveRadius());
 
         // 2. 共用预设按 RAAS 解析不覆盖主基地；按 SEED 解析覆盖主基地并支持指定路线
         var raasShared = SituationPresetResolver.resolve(map, "RAAS:shared_lane:north");
         assertEquals("RAAS", raasShared.mode());
         assertEquals("north", raasShared.laneId());
         assertNull(raasShared.spawnPointsOverride());
+        assertNull(raasShared.invulnerabilityOverride());
 
         var seedShared = SituationPresetResolver.resolve(map, "SEED:shared_lane:south");
         assertEquals("SEED", seedShared.mode());
         assertEquals("south", seedShared.laneId());
         assertNotNull(seedShared.spawnPointsOverride());
         assertEquals(15.5, seedShared.spawnPointsOverride().attack.x());
+        assertNull(seedShared.invulnerabilityOverride());
 
         // 3. 非法路线 / 不存在序列报错
         assertThrows(IllegalArgumentException.class,
@@ -247,6 +303,7 @@ class SeedModeAndSituationSetTest {
         assertTrue(prepared.configuredMap().vehSpawn.spawnPointsByType.isEmpty());
         assertEquals(30.5, prepared.configuredMap().spawnPoints.attack.x());
         assertEquals(-30.5, prepared.configuredMap().spawnPoints.defend.x());
+        assertEquals(10.0, prepared.configuredMap().game.mainBaseInvulnerabilityRadius);
         assertEquals("alpha_inf", prepared.teamAFactionId());
         assertEquals("bravo_inf", prepared.teamBFactionId());
 
@@ -262,6 +319,7 @@ class SeedModeAndSituationSetTest {
         assertTrue(roundCopy.vehSpawn.vehicleTypes.isEmpty());
         assertEquals(30.5, roundCopy.spawnPoints.attack.x());
         assertEquals(-30.5, roundCopy.spawnPoints.defend.x());
+        assertEquals(10.0, roundCopy.game.mainBaseInvulnerabilityRadius);
 
         // ClassSelectManager.forcePresetFactions 直接定案双方编制，跳过投票
         ClassSelectManager selectMgr = ClassSelectManager.getInstance();

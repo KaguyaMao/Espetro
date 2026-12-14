@@ -171,10 +171,14 @@ public final class VehicleSeatAccessPolicy {
 
     private static void notifyDenied(ServerPlayer player) {
         notify(player, "§c该座位仅限载具组员。");
+        org.espetro.tips.InGameTipService.trigger(player,
+            org.espetro.tips.InGameTipIds.VEHICLE_SEAT_DENIED);
     }
 
     private static void notifyNoVacancy(ServerPlayer player) {
         notify(player, "§c载具上没有空余位置了。");
+        org.espetro.tips.InGameTipService.trigger(player,
+            org.espetro.tips.InGameTipIds.VEHICLE_SEAT_DENIED);
     }
 
     private static void notify(ServerPlayer player, String message) {

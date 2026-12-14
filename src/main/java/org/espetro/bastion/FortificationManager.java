@@ -357,13 +357,32 @@ public final class FortificationManager {
             construction.progress = 0;
             updateFoundationStage(player.serverLevel(), construction);
             sendProgress(player, construction, true);
+            notifyFortificationDeployedToFob(player.serverLevel(), backing.radioId, anchor,
+                preview.team, preview.blueprint.displayName);
             player.sendSystemMessage(Component.literal(
                 "§e最终空间被占用，已改为普通施工：清空后按住工兵铲左键修建。"));
             return null;
         }
         sendProgress(player, construction, true);
+        notifyFortificationDeployedToFob(player.serverLevel(), backing.radioId, anchor,
+            preview.team, preview.blueprint.displayName);
         player.sendSystemMessage(Component.literal("§a施工范围已确认，按住工兵铲左键开始修建。"));
         return null;
+    }
+
+    private void notifyFortificationDeployedToFob(ServerLevel level, @Nullable UUID radioId,
+                                                  BlockPos anchor, String team, String displayName) {
+        BlockPos fobCenter = anchor;
+        if (radioId != null) {
+            BastionData radio = BastionManager.getInstance().getBastion(radioId);
+            if (radio != null && radio.getPosition() != null) {
+                fobCenter = radio.getPosition();
+            }
+        }
+        org.espetro.tips.InGameTipService.triggerForFobTeamPlayers(
+            level, fobCenter, team,
+            org.espetro.tips.InGameTipIds.FIRST_FORTIFICATION_DEPLOYED,
+            Map.of("fortification", displayName == null ? "" : displayName));
     }
 
     /** One O(1), per-player-rate-limited shovel operation. */

@@ -32,6 +32,8 @@ public class EspetroCommand {
         FortCommand.register(dispatcher);
         // 地图编辑维度内的点位/出生点/载具点编辑（/espetro edit point|spawn|veh|capture ...，仅管理员）
         MapEditCommands.register(dispatcher);
+        // 管理员载具指令（/espetro vehinfinite、/espetro vehforce，仅管理员；服务端功能）
+        VehicleAdminCommands.register(dispatcher);
         dispatcher.register(Commands.literal("espetro")
             .requires(source -> source.hasPermission(2)) // 需要管理员权限
             .then(Commands.literal("edit")
@@ -670,6 +672,74 @@ public class EspetroCommand {
                             "§a已将 " + playerName + " 切换为观察者（本局结束后自动恢复）。"));
                         return 1;
                     })
+                )
+            )
+            // 局内小贴士管理：/espetro tips <reload|list|reset|test>
+            .then(Commands.literal("tips")
+                .then(Commands.literal("reload")
+                    .executes(ctx -> {
+                        boolean ok = org.espetro.tips.InGameTipService.loadOrReload(ctx.getSource().getServer());
+                        ctx.getSource().sendSystemMessage(Component.literal(ok
+                            ? "§a[Tips] 已重新加载并同步局内小贴士配置 (" + org.espetro.tips.InGameTipService.configPath() + ")。"
+                            : "§c[Tips] 重新加载失败，请检查服务端日志与 tips.json 格式。"));
+                        return ok ? 1 : 0;
+                    })
+                )
+                .then(Commands.literal("list")
+                    .executes(ctx -> {
+                        var cfg = org.espetro.tips.InGameTipService.getConfig();
+                        ctx.getSource().sendSystemMessage(Component.literal(
+                            "§6[Tips] 总开关=" + cfg.enabled + "，共 " + cfg.tips.size() + " 条："));
+                        for (var entry : cfg.tips) {
+                            String state = entry.enabled ? "§a启用" : "§c禁用";
+                            ctx.getSource().sendSystemMessage(Component.literal(
+                                "§7- §f" + entry.id + " §8[" + entry.resolvedCategory().name() + ", " + state + "§8] §7" + entry.title));
+                        }
+                        return 1;
+                    })
+                )
+                .then(Commands.literal("reset")
+                    .executes(ctx -> {
+                        ServerPlayer self = ctx.getSource().getPlayerOrException();
+                        org.espetro.tips.InGameTipService.resetSeen(self);
+                        ctx.getSource().sendSystemMessage(Component.literal("§a[Tips] 已重置你的新手小贴士已读记录。"));
+                        return 1;
+                    })
+                    .then(Commands.argument("player", StringArgumentType.string())
+                        .suggests((ctx, builder) -> net.minecraft.commands.SharedSuggestionProvider
+                            .suggest(ctx.getSource().getServer().getPlayerNames(), builder))
+                        .executes(ctx -> {
+                            String playerName = StringArgumentType.getString(ctx, "player");
+                            ServerPlayer target = ctx.getSource().getServer().getPlayerList()
+                                .getPlayerByName(playerName);
+                            if (target == null) {
+                                ctx.getSource().sendSystemMessage(Component.literal("§c玩家不在线: " + playerName));
+                                return 0;
+                            }
+                            org.espetro.tips.InGameTipService.resetSeen(target);
+                            ctx.getSource().sendSystemMessage(Component.literal(
+                                "§a[Tips] 已重置 " + playerName + " 的新手小贴士已读记录。"));
+                            return 1;
+                        })
+                    )
+                )
+                .then(Commands.literal("test")
+                    .then(Commands.argument("tipId", StringArgumentType.string())
+                        .suggests((ctx, builder) -> net.minecraft.commands.SharedSuggestionProvider
+                            .suggest(org.espetro.tips.InGameTipService.tipIds(), builder))
+                        .executes(ctx -> {
+                            ServerPlayer self = ctx.getSource().getPlayerOrException();
+                            String tipId = StringArgumentType.getString(ctx, "tipId");
+                            if (org.espetro.tips.InGameTipService.getConfig().find(tipId) == null) {
+                                ctx.getSource().sendSystemMessage(Component.literal("§c未找到小贴士 ID: " + tipId));
+                                return 0;
+                            }
+                            org.espetro.tips.InGameTipService.preview(self, tipId,
+                                java.util.Map.of("group", "B", "old_role", "组长", "fortification", "沙袋墙"));
+                            ctx.getSource().sendSystemMessage(Component.literal("§a[Tips] 已触发预览: " + tipId));
+                            return 1;
+                        })
+                    )
                 )
             )
         );

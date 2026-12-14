@@ -102,6 +102,8 @@ public class SquadManager {
         addMemberToFireteam(squad, player.getUUID(), Fireteam.A, true);
         squadsByTeam.computeIfAbsent(team, ignored -> new LinkedHashMap<>()).put(squad.id, squad);
         playerSquads.put(player.getUUID(), squad.id);
+        org.espetro.tips.InGameTipService.trigger(player,
+            org.espetro.tips.InGameTipIds.FIRST_SQUAD_LEADER);
 
         return ActionResult.success(team, "已创建小队 " + name + "，你是队长（火力组 A 组长）。");
     }
@@ -169,6 +171,8 @@ public class SquadManager {
             ServerPlayer target = server.getPlayerList().getPlayer(targetUuid);
             if (target != null) {
                 ClassCountManager.getInstance().onPlayerLeftSquad(target);
+                org.espetro.tips.InGameTipService.trigger(target,
+                    org.espetro.tips.InGameTipIds.SQUAD_KICKED);
             } else {
                 ClassCountManager.getInstance().onPlayerLeftSquadOffline(targetUuid);
             }
@@ -440,6 +444,15 @@ public class SquadManager {
         if (oldLeader != null && !oldLeader.equals(targetUuid)) {
             CommanderGovernanceManager.getInstance().onSquadLeaderLost(oldLeader);
         }
+        MinecraftServer tipServer = Espetro.getServer();
+        if (oldLeader != null && !oldLeader.equals(targetUuid)) {
+            org.espetro.tips.InGameTipService.triggerByUuid(tipServer, oldLeader,
+                org.espetro.tips.InGameTipIds.ROLE_DEMOTED, Map.of("old_role", "队长"));
+        }
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.PROMOTED_SQUAD_LEADER, Map.of("group", Fireteam.A.label()));
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.FIRST_SQUAD_LEADER, Map.of());
         return ActionResult.success(team, "已将队长转移给 "
             + getPlayerName(Espetro.getServer(), targetUuid) + "。");
     }
@@ -471,6 +484,13 @@ public class SquadManager {
             return ActionResult.failure(team, "目标不在你的火力组中。");
         }
         squad.fireteamLeaders.put(actorFt, targetUuid);
+        MinecraftServer tipServer = Espetro.getServer();
+        org.espetro.tips.InGameTipService.trigger(actor,
+            org.espetro.tips.InGameTipIds.ROLE_DEMOTED, Map.of("old_role", actorFt.label() + "组组长"));
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.PROMOTED_FIRETEAM_LEADER, Map.of("group", actorFt.label()));
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.FIRST_FIRETEAM_LEADER, Map.of());
         return ActionResult.success(team, "已将火力组 " + actorFt.label() + " 组长转移给 "
             + getPlayerName(Espetro.getServer(), targetUuid) + "。");
     }
@@ -502,8 +522,18 @@ public class SquadManager {
             return ActionResult.failure(team, "该玩家已经是火力组 " + fireteam.label() + " 组长。");
         }
 
+        UUID previousLeader = squad.fireteamLeaders.get(fireteam);
         moveMemberToFireteam(squad, targetUuid, fireteam);
         squad.fireteamLeaders.put(fireteam, targetUuid);
+        MinecraftServer tipServer = Espetro.getServer();
+        if (previousLeader != null && !previousLeader.equals(targetUuid)) {
+            org.espetro.tips.InGameTipService.triggerByUuid(tipServer, previousLeader,
+                org.espetro.tips.InGameTipIds.ROLE_DEMOTED, Map.of("old_role", fireteam.label() + "组组长"));
+        }
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.PROMOTED_FIRETEAM_LEADER, Map.of("group", fireteam.label()));
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.FIRST_FIRETEAM_LEADER, Map.of());
         return ActionResult.success(team, "已指认 "
             + getPlayerName(Espetro.getServer(), targetUuid)
             + " 为火力组 " + fireteam.label() + " 组长。");
@@ -535,10 +565,24 @@ public class SquadManager {
         if (targetUuid.equals(squad.leader) && fireteam != Fireteam.A) {
             return ActionResult.failure(team, "小队长必须留在火力组 A。");
         }
+        boolean wasOldFtLeader = current != null && targetUuid.equals(squad.fireteamLeaders.get(current));
         moveMemberToFireteam(squad, targetUuid, fireteam);
         // 队长若被“分配到 A”（已在 A 则前面已失败），保持 A 组长为队长
         if (targetUuid.equals(squad.leader)) {
             squad.fireteamLeaders.put(Fireteam.A, squad.leader);
+        }
+        MinecraftServer tipServer = Espetro.getServer();
+        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+            org.espetro.tips.InGameTipIds.FIRETEAM_ASSIGNED, Map.of("group", fireteam.label()));
+        boolean isNewFtLeader = targetUuid.equals(squad.fireteamLeaders.get(fireteam));
+        if (wasOldFtLeader && !isNewFtLeader) {
+            org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+                org.espetro.tips.InGameTipIds.ROLE_DEMOTED, Map.of("old_role", current.label() + "组组长"));
+        } else if (isNewFtLeader && !targetUuid.equals(squad.leader)) {
+            org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+                org.espetro.tips.InGameTipIds.PROMOTED_FIRETEAM_LEADER, Map.of("group", fireteam.label()));
+            org.espetro.tips.InGameTipService.triggerByUuid(tipServer, targetUuid,
+                org.espetro.tips.InGameTipIds.FIRST_FIRETEAM_LEADER, Map.of());
         }
         return ActionResult.success(team, "已将玩家分配到火力组 " + fireteam.label() + "。");
     }
@@ -662,6 +706,13 @@ public class SquadManager {
             }
             if (squad.memberFireteam.get(id) == ft) {
                 squad.fireteamLeaders.put(ft, id);
+                if (!id.equals(squad.leader)) {
+                    MinecraftServer tipServer = Espetro.getServer();
+                    org.espetro.tips.InGameTipService.triggerByUuid(tipServer, id,
+                        org.espetro.tips.InGameTipIds.PROMOTED_FIRETEAM_LEADER, Map.of("group", ft.label()));
+                    org.espetro.tips.InGameTipService.triggerByUuid(tipServer, id,
+                        org.espetro.tips.InGameTipIds.FIRST_FIRETEAM_LEADER, Map.of());
+                }
                 return;
             }
         }
@@ -704,6 +755,11 @@ public class SquadManager {
                         squad.leaderSinceTick = currentGameTime();
                         moveMemberToFireteam(squad, newLeader, Fireteam.A);
                         squad.fireteamLeaders.put(Fireteam.A, newLeader);
+                        MinecraftServer tipServer = Espetro.getServer();
+                        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, newLeader,
+                            org.espetro.tips.InGameTipIds.PROMOTED_SQUAD_LEADER, Map.of("group", Fireteam.A.label()));
+                        org.espetro.tips.InGameTipService.triggerByUuid(tipServer, newLeader,
+                            org.espetro.tips.InGameTipIds.FIRST_SQUAD_LEADER, Map.of());
                     }
                     return affectedTeam;
                 }

@@ -70,6 +70,12 @@ public final class TacticalHud {
     }
 
     public static void tick(Minecraft mc) {
+        if (InGameTipManager.consumeSuppressedToggleKey()) {
+            while (TOGGLE.consumeClick()) {
+                // Y was consumed to dismiss an active in-game tip
+            }
+            return;
+        }
         while (TOGGLE.consumeClick()) {
             if (mc.screen == null && inMatch()) expanded = !expanded;
         }

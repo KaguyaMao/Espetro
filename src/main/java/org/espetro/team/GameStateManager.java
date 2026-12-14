@@ -19,6 +19,7 @@ import org.espetro.config.GameConfig;
 import org.espetro.network.NetworkManager;
    import org.espetro.network.TeamSelectStatePacket;
 import org.espetro.vehicle.VehicleManager;
+import org.espetro.vehicle.InfiniteVehicleRespawnManager;
 import org.espetro.vehicle.VehicleEventHandler;
 import org.espetro.stats.PlayerMatchStatsManager;
 import org.espetro.mapconfig.ExternalConfigBootstrap;
@@ -371,15 +372,20 @@ public class GameStateManager {
             enterPresetDeploying(server, prepared.teamAFactionId(), prepared.teamBFactionId());
         });
 
+        String startHint = skipsDeployPhase(configuredMap.esPoints == null
+            ? null : configuredMap.esPoints.objectiveMode)
+            ? "，装载完成后将直接进入对战（SEED 无部署阶段）。"
+            : "，装载完成后将直接跳过投票进入部署阶段。";
         return SituationSetResult.ok(
             "已启动管理预设战局：" + configuredMap.displayName + " [" + modeLabel + " / "
                 + prepared.preset().displayLabel() + "]，A=" + factionAName + " vs B=" + factionBName
-                + "，装载完成后将直接跳过投票进入部署阶段。");
+                + startHint);
     }
 
     /**
      * 管理预设战局地图装载完成后的直接部署入口：
      * 跳过地图投票、队伍展示、指挥官投票与编制投票/揭示，直接分配队伍、定案双方编制并进入 DEPLOYING。
+     * SEED（火力侦察）模式没有部署阶段，会在编制定案后立即转入 BATTLE。
      */
     private void enterPresetDeploying(MinecraftServer server, String teamAFactionId, String teamBFactionId) {
         if (server == null || pendingMap == null || !BattlefieldContext.isActive()) {
@@ -1052,7 +1058,15 @@ public class GameStateManager {
     }
 
     /**
-     * 开始部署阶段
+     * SEED（火力侦察）不进入部署阶段：地图装载完成、编制定案后立即开战。
+     * 供 {@link #startDeploying()} 与单元测试共用。
+     */
+    public static boolean skipsDeployPhase(String objectiveMode) {
+        return TeamDisplayNames.isSeedMode(objectiveMode);
+    }
+
+    /**
+     * 开始部署阶段（SEED 火力侦察模式没有部署阶段，会立即转入 BATTLE）。
      */
     private void startDeploying() {
         battleStartPending = false;
@@ -1090,6 +1104,13 @@ public class GameStateManager {
 
         // 广播职业选择界面给所有玩家（部署阶段可选职业）
         broadcastClassSelectionForDeploy();
+
+        // SEED（火力侦察）没有部署阶段：装载完成即进入正式对战，不再等待布防倒计时。
+        if (skipsDeployPhase(BattlefieldContext.getObjectiveMode())) {
+            Espetro.LOGGER.info("SEED 模式无部署阶段，直接进入对战");
+            startBattle();
+            return;
+        }
 
         if (TeamDisplayNames.isSymmetricMode()) {
             Espetro.LOGGER.info("部署阶段开始，持续{}秒（{}：无攻方等待屏障）",
@@ -1246,6 +1267,17 @@ public class GameStateManager {
             return -1;
         }
         return Math.max(0, timeoutSeconds - (battleTickCounter / TICKS_PER_SECOND));
+    }
+
+    /** Total elapsed seconds since deployment started for the active match, or 0 while in lobby/waiting. */
+    public int getMatchElapsedSeconds() {
+        if (currentPhase == GamePhase.DEPLOYING) {
+            return Math.max(0, deployTickCounter / TICKS_PER_SECOND);
+        }
+        if (currentPhase == GamePhase.BATTLE) {
+            return Math.max(0, (deployTickCounter + battleTickCounter) / TICKS_PER_SECOND);
+        }
+        return 0;
     }
 
     private void broadcastDefenseSetupActionBar(int secondsRemaining) {
@@ -1813,6 +1845,7 @@ public class GameStateManager {
         forceStopInProgress = false;
         // 仅本局有效：重置对局时关闭装备完全解锁模式
         FreeUnlockManager.onRoundEnded();
+        InfiniteVehicleRespawnManager.onRoundEnded();
         clearRoundRuntime(false);
         pendingRoundWinner = null;
         pendingMap = null;
@@ -1875,6 +1908,7 @@ public class GameStateManager {
 
         // 仅本局有效：强制结束时关闭装备完全解锁模式
         FreeUnlockManager.onRoundEnded();
+        InfiniteVehicleRespawnManager.onRoundEnded();
         clearRoundRuntime(true);
         pendingMap = null;
         pendingRoundWinner = null;
@@ -2526,6 +2560,11 @@ public class GameStateManager {
                 player.sendSystemMessage(Component.literal("§a✅ 已复活！"));
             }
         }
+        // 首次部署 / 队长首次部署小贴士
+        org.espetro.tips.InGameTipService.trigger(player, org.espetro.tips.InGameTipIds.FIRST_DEPLOY);
+        if (SquadManager.getInstance().isSquadLeader(player.getUUID())) {
+            org.espetro.tips.InGameTipService.trigger(player, org.espetro.tips.InGameTipIds.FIRST_LEADER_DEPLOYED);
+        }
     }
 
     /**
@@ -2645,6 +2684,7 @@ public class GameStateManager {
         ActiveMapConfig completedMap = pendingMap != null ? pendingMap : BattlefieldContext.getOrNull();
         // 仅本局有效：本局结束（回城流程）关闭装备完全解锁模式
         FreeUnlockManager.onRoundEnded();
+        InfiniteVehicleRespawnManager.onRoundEnded();
         clearRoundRuntime(false); // per-round scoreboard survives until next prestart
         BattlefieldWorldManager.getInstance().cleanupBattlefield(server, completedMap, cleanupResult -> {
             pendingMap = null;

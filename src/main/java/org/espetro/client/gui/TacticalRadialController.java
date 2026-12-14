@@ -360,6 +360,9 @@ public final class TacticalRadialController {
                     ownsOverlay = false;
                     consumedUntilRelease = true;
                 }));
+            if (ownsOverlay) {
+                InGameTipManager.triggerClient(org.espetro.tips.InGameTipIds.FIRST_TACTICAL_RADIAL);
+            }
         }
     }
 

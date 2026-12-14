@@ -324,6 +324,8 @@ public class ClientPacketHandlers {
         // 记录当前阵营/编制ID
         org.espetro.client.gui.ClientGameState.setPlayerFactionId(packet.getFactionId());
         org.espetro.client.gui.ClientGameState.setPlayerTeam(packet.getTeam());
+        org.espetro.client.gui.InGameTipManager.triggerClient(
+            org.espetro.tips.InGameTipIds.FIRST_JOIN_MATCH);
         if (org.espetro.client.gui.ClientGameState.getCurrentPhase() == GamePhase.BATTLE
             && packet.getDeployTimeRemaining() >= 0) {
             org.espetro.client.gui.ClientGameState.setBattleTimeRemaining(

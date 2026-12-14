@@ -73,6 +73,7 @@ EsWorld/<地图名>/
 - **点位格式兼容**：单主基地对象 `{x, y, z, yaw?, name?}`、多主基地数组 `[{...}, ...]`（最多 8 个）、或坐标简写数组 `[x, y, z]`。
 - **单侧回退**：仅覆盖一侧时，另一侧自动沿用 `EsConfig/spawn_points.json`；两侧均未写时全部回退地图默认主基地。
 - **与 RAAS 共用预设**：`"modes": ["RAAS", "SEED"]` 的预设运行 `RAAS` 时仍使用 `EsConfig/spawn_points.json`，运行 `SEED` 时才会启用预设中的独立主基地。
+- **主基地无敌区覆盖（1.1.9 起）**：预设可额外声明 `seedMainBaseInvulnerabilityZone`（或 `seed_main_base_invulnerability_zone`、`seedMainBaseInvulnerability`、`seed.main_base_invulnerability`）对象 `{ "enabled": true, "radius": 10.0 }`，或简写 `seed_main_base_invulnerability_radius` / `main_base_invulnerability_radius`；未声明时沿用地图 `game.json` 的 `main_base_invulnerability_radius`（默认 150）。`enabled=false` 等价于半径 0（关闭该局无敌区）。
 
 ### 2.4 服务器编辑模式纯指令制作 SEED 点位
 
@@ -104,7 +105,7 @@ EsWorld/<地图名>/
   - `"SEED:shared_lane"` / `"shared_lane@SEED"` / `"SEED:shared_lane:south"`（多模式预设显式指定模式与可选路线）
   - `CapturePoints` / `default`（旧版 `EsConfig/CapturePoints.json`）
   - `SEED` / `RAAS` / `AAS`（按模式从预设池随机抽取）
-- 执行后跳过地图投票、揭示、指挥官投票、编制投票与编制揭示，自动均分玩家并直接进入 `DEPLOYING` 部署阶段。
+- 执行后跳过地图投票、揭示、指挥官投票、编制投票与编制揭示，自动均分玩家并直接开战；`SEED` 模式**没有部署阶段**（不等布防倒计时，装载完成即进入 `BATTLE`，玩家仍按原有流程一次性选择职业与部署点），`AAS`/`RAAS` 仍进入 `DEPLOYING` 部署阶段。
 
 ---
 
@@ -126,3 +127,30 @@ EsWorld/<地图名>/
 - **产物与 SHA-256 核对**：
   - `espetro-1.1.7.jar`（9,651,300 字节）：`D185910952B7BC8537D01C09D0C73C144820CCDB5A743797168648F5B763CAE6`（源/目标一致）
   - `espoints-1.1.3.jar`（2,598,395 字节）：`0DF93BCCFA17EE7937E1E2C56725B8F8A4E1871E73454A628B79BA78EBE80DD5`（源/目标一致）
+
+---
+
+## 5. 1.1.9 更新：SEED 无敌区覆盖 + 无部署阶段
+
+> 日期：2026-12-10 · Espetro `1.1.9`（协议保持 `1.45`，无网络变更）
+
+### 5.1 SEED 预设覆盖主基地无敌区
+
+- 新增 `org.espetro.mapconfig.MainBaseInvulnerabilityZoneConfig`，解析顺序与禁区一致：
+  1. 顶层 `seedMainBaseInvulnerabilityZone` / `seed_main_base_invulnerability_zone`（别名 `seedMainBaseInvulnerability` / `seed_main_base_invulnerability`）
+  2. `seed.main_base_invulnerability_zone` / `seed.mainBaseInvulnerabilityZone`（别名 `main_base_invulnerability`）
+  3. 顶层通用对象 `main_base_invulnerability_zone` / `mainBaseInvulnerabilityZone`
+  4. 简写字段 `seed_main_base_invulnerability_radius`、`main_base_invulnerability_radius`、`seed_invulnerability_radius`，以及对应的 `*_enabled`
+- SEED 局解析出的覆盖值通过 `ActiveMapConfig.forRound` / `withSituationPreset` 写入 `GameSettingsSnapshot`，
+  再由 `GameConfigBridge.apply` 灌入 `GameConfig.getMainBaseInvulnerabilityRadius()`，
+  `MainBaseProtection` 无需改动即按新半径判定（中心仍为该队第一个主基地点）。
+- 地图级默认仍读取 `EsConfig/game.json` 的 `main_base_invulnerability_radius`（缺省 150）。
+- 萧风谷 `seed1.json` 已同步写入 `seedMainBaseInvulnerabilityZone { enabled: true, radius: 10.0 }`，与禁区半径 10 对齐。
+
+### 5.2 SEED 无部署阶段
+
+- `GameStateManager.startDeploying()` 在完成部署初始化后调用 `skipsDeployPhase(...)`：
+  `SEED` 模式打日志 `SEED 模式无部署阶段，直接进入对战` 并立即 `startBattle()`，不再等待 `deploy_timeout_seconds`。
+- 玩家仍沿用原开战流程（选择职业 + 选择部署点后一次性落地），但不再有布防倒计时；`AAS`/`RAAS` 行为不变。
+- `/espetro situationset` 的返回文案在 SEED 下变为「装载完成后将直接进入对战（SEED 无部署阶段）」。
+

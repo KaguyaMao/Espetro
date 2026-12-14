@@ -370,6 +370,9 @@ public final class VehicleWheelController {
             var data = RadialMenuRegistry.getRuntimeMenu(ROOT);
             ownsOverlay = data != null && RadialMenuClientApi.open(data,
                 new RadialMenuClientApi.OpenOptions(OWNER, () -> isInteractKeyDown(window), false, reason -> { ownsOverlay = false; consumedUntilRelease = true; }));
+            if (ownsOverlay) {
+                InGameTipManager.triggerClient(org.espetro.tips.InGameTipIds.FIRST_VEHICLE_WHEEL);
+            }
         }
     }
 

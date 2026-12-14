@@ -130,6 +130,11 @@ public final class CommanderGovernanceManager {
         governance.endGameTime = 0L;
         NetworkManager.syncSquadsToTeam(team);
         NetworkManager.broadcastGovernanceState(this);
+        if (commander != null) {
+            org.espetro.tips.InGameTipService.triggerByUuid(
+                Espetro.getServer(), commander,
+                org.espetro.tips.InGameTipIds.FIRST_COMMANDER, java.util.Map.of());
+        }
         Espetro.LOGGER.info("指挥官选举结果已同步到治理状态: team={}, commander={}",
             team, commander);
     }
@@ -604,6 +609,8 @@ public final class CommanderGovernanceManager {
             ServerPlayer p = server.getPlayerList().getPlayer(uuid);
             if (p != null) {
                 name = p.getName().getString();
+                org.espetro.tips.InGameTipService.trigger(p,
+                    org.espetro.tips.InGameTipIds.FIRST_COMMANDER);
             }
         }
         // 换任后全服重推技能同步（新指挥官拿到入口，旧指挥官立刻收回）

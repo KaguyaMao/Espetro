@@ -26,7 +26,7 @@ final class UiDevPreviews {
         return Commands.literal("dev")
             .executes(context -> openLater(-1))
             .then(Commands.literal("list").executes(context -> {
-                context.getSource().sendSuccess(() -> Component.literal("round_end, round_details, round_scoreboard, tactical_panel, lobby"), false);
+                context.getSource().sendSuccess(() -> Component.literal("round_end, round_details, round_scoreboard, tactical_panel, lobby, tips, multiplayer"), false);
                 return 1;
             }))
             .then(Commands.literal("open")
@@ -34,7 +34,9 @@ final class UiDevPreviews {
                 .then(Commands.literal("round_details").executes(context -> openLater(1)))
                 .then(Commands.literal("round_scoreboard").executes(context -> openLater(2)))
                 .then(Commands.literal("tactical_panel").executes(context -> openLater(3)))
-                .then(Commands.literal("lobby").executes(context -> openLater(4))));
+                .then(Commands.literal("lobby").executes(context -> openLater(4)))
+                .then(Commands.literal("tips").executes(context -> openLater(5)))
+                .then(Commands.literal("multiplayer").executes(context -> openLater(6))));
     }
 
     private static int openLater(int page) {
@@ -63,6 +65,8 @@ final class UiDevPreviews {
                 case "round_scoreboard" -> 2;
                 case "tactical_panel" -> 3;
                 case "lobby" -> 4;
+                case "tips" -> 5;
+                case "multiplayer" -> 6;
                 default -> -1;
             };
             open(event.getScreen(), page);
@@ -79,6 +83,8 @@ final class UiDevPreviews {
         return switch (page) {
             case 3 -> TacticalPanelDevPreview.create(parent);
             case 4 -> new LobbyScreen(parent, true);
+            case 5 -> new InGameTipDevScreen(parent);
+            case 6 -> MultiplayerBrowserScreen.createDevPreview(parent);
             default -> sample(parent, page);
         };
     }
@@ -130,16 +136,17 @@ final class UiDevPreviews {
             this.parent = parent;
         }
         @Override protected void init() {
-            String[] names = {"结算 · 摘要", "结算 · 详情", "结算 · 计分板", "战术面板", "主城 J 菜单"};
+            String[] names = {"结算 · 摘要", "结算 · 详情", "结算 · 计分板", "战术面板", "主城面板", "局内小贴士", "多人游戏"};
+            int startY = height / 2 - (names.length * 24) / 2;
             for (int i = 0; i < names.length; i++) {
                 int page = i;
                 addRenderableWidget(Button.builder(Component.literal(names[i]), b -> minecraft.setScreen(preview(this, page)))
-                    .bounds(width / 2 - 64, height / 2 - 48 + i * 24, 128, 20).build());
+                    .bounds(width / 2 - 64, startY + i * 24, 128, 20).build());
             }
         }
         @Override public void render(net.minecraft.client.gui.GuiGraphics g, int x, int y, float tick) {
             renderBackground(g);
-            g.drawCenteredString(font, title, width / 2, Math.max(5, height / 2 - 68), UiTheme.TEXT);
+            g.drawCenteredString(font, title, width / 2, Math.max(5, height / 2 - 102), UiTheme.TEXT);
             super.render(g, x, y, tick);
         }
         @Override public void onClose() { minecraft.setScreen(parent); }

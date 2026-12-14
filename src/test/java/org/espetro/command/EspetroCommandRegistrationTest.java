@@ -18,4 +18,22 @@ class EspetroCommandRegistrationTest {
         assertNotNull(root);
         assertNotNull(root.getChild("stop"));
     }
+
+    @Test
+    void registersVehicleAdminSubcommands() {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+
+        EspetroCommand.register(dispatcher);
+
+        var root = dispatcher.getRoot().getChild("espetro");
+        assertNotNull(root);
+        var infinite = root.getChild("vehinfinite");
+        assertNotNull(infinite);
+        assertNotNull(infinite.getChild("on"));
+        assertNotNull(infinite.getChild("off"));
+        assertNotNull(infinite.getChild("status"));
+        var force = root.getChild("vehforce");
+        assertNotNull(force);
+        assertNotNull(force.getChild("vehicleType"));
+    }
 }

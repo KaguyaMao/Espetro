@@ -56,6 +56,22 @@ public class EspetroClient {
         org.espetro.client.gui.FobSupplyHud.register();
         net.minecraftforge.common.MinecraftForge.EVENT_BUS
             .addListener(org.espetro.client.gui.AuraTipAboveScreen::onScreenRenderPost);
+        // 局内可配置小贴士：最高层级渲染（HUD 与所有 GUI 之上）与最高优先级 Y 关闭拦截
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            net.minecraftforge.eventbus.api.EventPriority.HIGHEST,
+            org.espetro.client.gui.InGameTipManager::onScreenKeyPressedPre);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            net.minecraftforge.eventbus.api.EventPriority.HIGHEST,
+            org.espetro.client.gui.InGameTipManager::onKeyInput);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+            org.espetro.client.gui.InGameTipOverlay::onRenderHudPost);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            net.minecraftforge.eventbus.api.EventPriority.LOWEST,
+            org.espetro.client.gui.InGameTipOverlay::onScreenRenderPost);
+        // 用原生 2:1 毛玻璃多人游戏界面替换原版 JoinMultiplayerScreen
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            EspetroClient::onScreenOpening);
         net.minecraftforge.common.MinecraftForge.EVENT_BUS
             .addListener(org.espetro.client.EquipZoneRenderer::onRenderLevel);
         net.minecraftforge.common.MinecraftForge.EVENT_BUS
@@ -97,23 +113,28 @@ public class EspetroClient {
 
     private static void registerKeyBindings(net.minecraftforge.client.event.RegisterKeyMappingsEvent event) {
         net.minecraft.client.KeyMapping keyTeam = new net.minecraft.client.KeyMapping(
-            "key.espetro.team", 75, "key.categories.espetro");
+            "key.espetro.team", org.lwjgl.glfw.GLFW.GLFW_KEY_CAPS_LOCK, "key.categories.espetro");
         net.minecraft.client.KeyMapping keyClass = new net.minecraft.client.KeyMapping(
-            "key.espetro.class", 74, "key.categories.espetro");
+            "key.espetro.class", org.lwjgl.glfw.GLFW.GLFW_KEY_CAPS_LOCK, "key.categories.espetro");
         net.minecraft.client.KeyMapping keyRadial = new net.minecraft.client.KeyMapping(
-            "key.espetro.radial", org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT, "key.categories.espetro");
+            "key.espetro.radial", org.lwjgl.glfw.GLFW.GLFW_KEY_T, "key.categories.espetro");
         // 工事预览时按 R 顺时针旋转 90°（非预览状态无作用）
         net.minecraft.client.KeyMapping keyFortRotate = new net.minecraft.client.KeyMapping(
             "key.espetro.fort_rotate", org.lwjgl.glfw.GLFW.GLFW_KEY_R, "key.categories.espetro");
+        // 有局内小贴士显示时优先消费 Y 关闭小贴士，不切换小队名单
+        net.minecraft.client.KeyMapping keyDismissTip = new net.minecraft.client.KeyMapping(
+            "key.espetro.dismiss_tip", org.lwjgl.glfw.GLFW.GLFW_KEY_Y, "key.categories.espetro");
         event.register(keyTeam);
         event.register(keyClass);
         event.register(keyRadial);
         event.register(keyFortRotate);
+        event.register(keyDismissTip);
         event.register(org.espetro.client.gui.TacticalHud.TOGGLE);
         Espetro.KEY_TEAM = keyTeam;
         Espetro.KEY_CLASS = keyClass;
         Espetro.KEY_RADIAL = keyRadial;
         Espetro.KEY_FORT_ROTATE = keyFortRotate;
+        Espetro.KEY_DISMISS_TIP = keyDismissTip;
     }
 
     private static void registerReloadListeners(
@@ -213,6 +234,13 @@ public class EspetroClient {
         org.espetro.client.gui.MatchScoreboardScreen.updateStats(null);
         org.espetro.client.gui.FobSupplyHud.clear();
         org.espetro.client.gui.OutpostSupplyHud.clear();
+        org.espetro.client.gui.InGameTipManager.onClientLogout();
+    }
+
+    private static void onScreenOpening(net.minecraftforge.client.event.ScreenEvent.Opening event) {
+        if (event.getNewScreen() instanceof net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen) {
+            event.setNewScreen(new org.espetro.client.gui.MultiplayerBrowserScreen(event.getCurrentScreen()));
+        }
     }
 
     /**

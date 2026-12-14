@@ -14,6 +14,7 @@
     "network.KeepAliveTimeoutMixin",
     "network.ClientReadTimeoutMixin",
     "network.ServerReadTimeoutMixin",
+    "network.StatusResponsePacketMixin",
     "hcrpoints.CapturePointAudioMixin",
     "hcrpoints.CapturePointNeutralizedAudioMixin",
     "tacz.CommonAssetsManagerMixin",

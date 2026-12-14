@@ -116,7 +116,8 @@ side = "BOTH"
 [[dependencies."${mod_id}"]]
 modId = "espoints"
 mandatory = false
-versionRange = "[${espoints_version},1.2)"
+# es 系列版本已统一为 1.1.9；此处的依赖范围固定为 1.1.9，避免与构建坐标（espoints_version）耦合。
+versionRange = "[1.1.9,1.2)"
 ordering = "NONE"
 side = "BOTH"
 
@@ -155,7 +156,8 @@ side = "BOTH"
 [[dependencies."${mod_id}"]]
 modId = "esradial"
 mandatory = true
-versionRange = "[${esradial_version}]"
+# es 系列版本已统一为 1.1.9；此处的依赖范围固定为 1.1.9，避免与构建坐标（esradial_version）耦合。
+versionRange = "[1.1.9]"
 ordering = "AFTER"
 side = "CLIENT"
 

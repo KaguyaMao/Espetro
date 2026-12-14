@@ -204,6 +204,26 @@ public final class GameSettingsSnapshot {
             mainBaseBarrierRadius, mainBaseBarrierHeight, mapSize, environment, override);
     }
 
+    /** 返回一份把主基地无敌区半径替换为指定值的副本（SEED 点位预设覆盖使用）。 */
+    public GameSettingsSnapshot withMainBaseInvulnerabilityRadius(double overrideRadius) {
+        double radius = Double.isFinite(overrideRadius)
+            ? Math.max(0.0, overrideRadius) : mainBaseInvulnerabilityRadius;
+        return new GameSettingsSnapshot(
+            teamSelectSeconds, deployTimeoutSeconds, deployWarningSeconds,
+            defendCommanderVoteSeconds, attackCommanderVoteSeconds,
+            defendFactionSelectSeconds, attackFactionSelectSeconds,
+            factionPoolSize, factionRevealSeconds, factionLockRevealSeconds,
+            roundEndSeconds, respawnInvincibilityTicks, radius,
+            classSwitchCooldownSeconds, teammateNameTagDistance, waitingY,
+            initialAttackTroops, initialDefendTroops, commanderDeathPenalty,
+            playerStamina, sprintCostPerSecond, jumpCost,
+            regenDelaySeconds, regenPerSecond, fullRecoverySeconds,
+            impeachmentVoteSeconds, impeachmentCooldownSeconds, commanderVacancySeconds,
+            battleTimeoutSeconds, deprecatedRequiredPlayersPresent, deprecatedTutorialPresent,
+            mainBaseBarrierRadius, mainBaseBarrierHeight, mapSize, environment,
+            mainBaseRestrictedZone);
+    }
+
     public static String normalizeMapSize(String raw) {
         if (raw == null) {
             return "mid";

@@ -95,6 +95,10 @@ public final class ActiveMapConfig {
                     if (chosen.restrictedZoneOverride() != null && roundGame != null) {
                         roundGame = roundGame.withMainBaseRestrictedZone(chosen.restrictedZoneOverride());
                     }
+                    if (chosen.invulnerabilityOverride() != null && roundGame != null) {
+                        roundGame = roundGame.withMainBaseInvulnerabilityRadius(
+                            chosen.invulnerabilityOverride().effectiveRadius());
+                    }
                 }
             }
             return new ActiveMapConfig(
@@ -133,10 +137,17 @@ public final class ActiveMapConfig {
             throw new IllegalArgumentException("地图缺少 ESPoints 配置");
         }
         boolean seedMode = org.espetro.team.TeamDisplayNames.isSeedMode(preset.mode());
-        GameSettingsSnapshot effectiveGame =
-            (seedMode && preset.restrictedZoneOverride() != null && game != null)
-                ? game.withMainBaseRestrictedZone(preset.restrictedZoneOverride())
-                : game;
+        GameSettingsSnapshot effectiveGame = game;
+        if (seedMode && game != null) {
+            if (preset.restrictedZoneOverride() != null) {
+                effectiveGame = effectiveGame.withMainBaseRestrictedZone(
+                    preset.restrictedZoneOverride());
+            }
+            if (preset.invulnerabilityOverride() != null) {
+                effectiveGame = effectiveGame.withMainBaseInvulnerabilityRadius(
+                    preset.invulnerabilityOverride().effectiveRadius());
+            }
+        }
         SpawnPointsSnapshot effectiveSpawns =
             (seedMode && preset.spawnPointsOverride() != null && preset.spawnPointsOverride().valid)
                 ? preset.spawnPointsOverride()

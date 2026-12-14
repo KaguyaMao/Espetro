@@ -28,7 +28,7 @@ import java.util.UUID;
  */
 public class NetworkManager {
 
-    public static final String PROTOCOL_VERSION = "1.45";
+    public static final String PROTOCOL_VERSION = "1.46";
 
     /** 投票卡片载具行只记一次日志，避免每次下发刷屏。 */
     private static final java.util.Set<String> VEHICLE_LINE_LOGGED =
@@ -520,6 +520,19 @@ public class NetworkManager {
             java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER));
         NET.registerMessage(nextId(), LobbyQueryPacket.Response.class, LobbyQueryPacket.Response::write,
             LobbyQueryPacket.Response::read, LobbyQueryPacket.Response::handle,
+            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
+        // 局内可配置小贴士（协议 1.46）：配置下发、服务端触发、管理员控制
+        NET.registerMessage(nextId(), InGameTipConfigSyncPacket.class,
+            InGameTipConfigSyncPacket::write, InGameTipConfigSyncPacket::read,
+            InGameTipConfigSyncPacket::handle,
+            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
+        NET.registerMessage(nextId(), InGameTipTriggerPacket.class,
+            InGameTipTriggerPacket::write, InGameTipTriggerPacket::read,
+            InGameTipTriggerPacket::handle,
+            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
+        NET.registerMessage(nextId(), InGameTipControlPacket.class,
+            InGameTipControlPacket::write, InGameTipControlPacket::read,
+            InGameTipControlPacket::handle,
             java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         // 注册总数与协议版本一起打印：客户端出现 "invalid discriminator byte N" 时，
         // 这里的 N 必须小于本行打印的数量，否则说明客户端 jar 是旧的。
@@ -1516,6 +1529,7 @@ public class NetworkManager {
         java.util.List<VehicleDeployScreenPacket.VehicleInfo> list = new java.util.ArrayList<>();
 
         org.espetro.vehicle.VehicleManager vm = org.espetro.vehicle.VehicleManager.getInstance();
+        boolean infinite = org.espetro.vehicle.InfiniteVehicleRespawnManager.isEnabled();
         for (java.util.Map.Entry<String, org.espetro.vehicle.VehicleConfig.VehicleTypeConfig> entry : configs.entrySet()) {
             String type = entry.getKey();
             org.espetro.vehicle.VehicleConfig.VehicleTypeConfig cfg = entry.getValue();
@@ -1524,10 +1538,19 @@ public class NetworkManager {
                 : vm.getActiveCount(team, factionId, type);
             long cooldown = vm.getCooldownRemaining(team, factionId, type);
             String displayName = org.espetro.vehicle.VehicleManager.getDisplayName(factionId, type);
+            int displayRespawnMinutes = cfg.respawnMinutes;
+            if (infinite) {
+                // 纯服务端实现：沿用既有字段表达「无限刷新」——
+                // 冷却恒为 0，respawnMinutes <= 0 时客户端不显示「(N分刷新)」。
+                current = Math.min(current, cfg.max);
+                cooldown = 0L;
+                displayRespawnMinutes = 0;
+                displayName = "§d[无限]§f" + displayName;
+            }
 
             list.add(new VehicleDeployScreenPacket.VehicleInfo(
                 type, displayName, cfg.max, current,
-                System.currentTimeMillis() + cooldown, cfg.respawnMinutes));
+                System.currentTimeMillis() + cooldown, displayRespawnMinutes));
         }
 
         NET.send(PacketDistributor.PLAYER.with(() -> player),
@@ -1681,6 +1704,7 @@ public class NetworkManager {
         java.util.List<UnifiedDeployScreenPacket.VehicleInfo> vehicleList = new java.util.ArrayList<>();
         org.espetro.vehicle.VehicleManager vehicleManager =
             org.espetro.vehicle.VehicleManager.getInstance();
+        boolean vehicleInfinite = org.espetro.vehicle.InfiniteVehicleRespawnManager.isEnabled();
         java.util.Map<String, org.espetro.vehicle.VehicleConfig.VehicleTypeConfig> vehicleConfigs =
             org.espetro.vehicle.VehicleConfig.getFactionVehicles(factionId);
         for (java.util.Map.Entry<String, org.espetro.vehicle.VehicleConfig.VehicleTypeConfig> vehicleEntry
@@ -1691,13 +1715,23 @@ public class NetworkManager {
                 ? vehicleManager.getActiveCount(factionId, vehicleType)
                 : vehicleManager.getActiveCount(team, factionId, vehicleType);
             long vehicleCooldownMs = vehicleManager.getCooldownRemaining(team, factionId, vehicleType);
+            String vehicleDisplayName =
+                org.espetro.vehicle.VehicleManager.getDisplayName(factionId, vehicleType);
+            int vehicleRespawnMinutes = vehicleCfg.respawnMinutes;
+            if (vehicleInfinite) {
+                // 纯服务端实现：面板显示「就绪」且不显示刷新分钟数，避免旧客户端穿帮。
+                vehicleCurrent = Math.min(vehicleCurrent, vehicleCfg.max);
+                vehicleCooldownMs = 0L;
+                vehicleRespawnMinutes = 0;
+                vehicleDisplayName = "§d[无限]§f" + vehicleDisplayName;
+            }
             vehicleList.add(new UnifiedDeployScreenPacket.VehicleInfo(
                 vehicleType,
-                org.espetro.vehicle.VehicleManager.getDisplayName(factionId, vehicleType),
+                vehicleDisplayName,
                 vehicleCfg.max,
                 vehicleCurrent,
                 (int) (vehicleCooldownMs / 1000L),
-                vehicleCfg.respawnMinutes));
+                vehicleRespawnMinutes));
         }
 
         boolean isCmd = voteManager.isCommanderOf(player.getUUID(), team);

@@ -131,6 +131,8 @@ public final class EngineStartGate {
         }
         LAST_MESSAGE_TICK.put(player.getUUID(), now);
         player.displayClientMessage(BLOCKED_MESSAGE, true);
+        org.espetro.tips.InGameTipService.trigger(player,
+            org.espetro.tips.InGameTipIds.VEHICLE_ENGINE_LOCKED_DEPLOY);
     }
 
     /** 对某一个模组引擎状态机的反射封装；解析失败时整条桥被丢弃。 */

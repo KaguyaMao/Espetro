@@ -104,6 +104,8 @@ public class VehicleManager {
     private final Map<String, Map<String, List<UUID>>> activeVehicles = new HashMap<>();
     private final Set<UUID> activeVehicleIds = new HashSet<>();
     private final Map<UUID, ActiveVehicleData> activeVehicleData = new HashMap<>();
+    /** 强制刷新产生的额外载具（超出编制上限）：被击毁后不进入自动刷新队列。 */
+    private final Set<UUID> forcedExtraVehicles = new HashSet<>();
     /** 载具补给库存：entity UUID → supply state */
     private final Map<UUID, VehicleSupplyState> vehicleSupplies = new HashMap<>();
     // ESPoints 使用的轻量索引；区块卸载时保留，实体被明确销毁或回合结束时移除。
@@ -328,6 +330,8 @@ public class VehicleManager {
     }
 
     public long getCooldownRemaining(@Nullable String team, String factionId, String vehicleType) {
+        // 载具无限刷新模式：对客户端展示与部署校验都视为无冷却。
+        if (InfiniteVehicleRespawnManager.isEnabled()) return 0L;
         Map<String, Long> factionCooldowns = cooldowns.get(cooldownOwner(team, factionId));
         Long until = factionCooldowns != null ? factionCooldowns.get(vehicleType) : null;
         if (until == null) return 0;
@@ -346,6 +350,8 @@ public class VehicleManager {
 
     private void armFactionInitialCooldowns(@Nullable String factionId, @Nullable String team) {
         if (factionId == null || factionId.isBlank() || team == null) return;
+        // 载具无限刷新模式：跳过开局首次部署延时。
+        if (InfiniteVehicleRespawnManager.isEnabled()) return;
         Map<String, VehicleConfig.VehicleTypeConfig> types = VehicleConfig.getFactionVehicles(factionId);
         if (types == null || types.isEmpty()) return;
         String owner = cooldownOwner(team, factionId);
@@ -384,6 +390,8 @@ public class VehicleManager {
 
     /** 部署成功后启动 respawn 冷却；{@code slotIndex >= 0} 时按该槽位的注册表刷新时间计算。 */
     private void startRespawnCooldown(String team, String factionId, String vehicleType, int slotIndex) {
+        // 载具无限刷新模式：部署后不进入刷新冷却。
+        if (InfiniteVehicleRespawnManager.isEnabled()) return;
         VehicleConfig.VehicleTypeConfig cfg = VehicleConfig.getVehicleConfig(factionId, vehicleType);
         long ms = cfg != null ? slotRespawnMillis(cfg, slotIndex) : 0L;
         if (ms <= 0) {
@@ -483,7 +491,10 @@ public class VehicleManager {
                                      int slotIndex) {
         VehicleConfig.VehicleTypeConfig cfg = VehicleConfig.getVehicleConfig(factionId, vehicleType);
         long ms = slotRespawnMillis(cfg, slotIndex);
-        long readyAt = System.currentTimeMillis() + Math.max(0L, ms);
+        // 载具无限刷新模式：忽略刷新时间，下一 tick 就地重新部署。
+        long readyAt = InfiniteVehicleRespawnManager.isEnabled()
+            ? System.currentTimeMillis()
+            : System.currentTimeMillis() + Math.max(0L, ms);
         autoRespawnQueue.computeIfAbsent(
             new RespawnKey(team, factionId, vehicleType, slotIndex), ignored -> new PriorityQueue<>())
             .add(readyAt);
@@ -637,6 +648,192 @@ public class VehicleManager {
     private static String cooldownOwner(@Nullable String team, String factionId) {
         String normalized = team == null ? "UNKNOWN" : team.trim().toUpperCase(Locale.ROOT);
         return normalized + "|" + factionId;
+    }
+
+    // ========== 管理员载具指令支撑（服务端） ==========
+
+    /** 强制刷新指令结果。 */
+    public record ForceRefreshResult(boolean success, String message) {
+        static ForceRefreshResult ok(String message) {
+            return new ForceRefreshResult(true, message);
+        }
+
+        static ForceRefreshResult fail(String message) {
+            return new ForceRefreshResult(false, message);
+        }
+
+        public String errorMessage() {
+            return message;
+        }
+    }
+
+    /**
+     * 无限刷新模式切换：开启时立刻清空刷新冷却，并把已排队的刷新提前到当前时刻；
+     * 随后向所有在场玩家重发载具面板，避免界面还显示旧冷却。
+     */
+    public void onInfiniteModeChanged(boolean enabled) {
+        if (enabled) {
+            cooldowns.clear();
+            long now = System.currentTimeMillis();
+            for (PriorityQueue<Long> queue : autoRespawnQueue.values()) {
+                queue.clear();
+                queue.add(now);
+            }
+        }
+        broadcastVehicleInfoToAll();
+    }
+
+    /** 向所有在线且有编制的玩家重发载具信息与职业列表（模式切换时刷新界面）。 */
+    private void broadcastVehicleInfoToAll() {
+        MinecraftServer server = Espetro.getServer();
+        if (server == null) return;
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            String factionId = ClassCountManager.getInstance().getPlayerFaction(player.getUUID());
+            if (factionId == null || factionId.isBlank()) continue;
+            org.espetro.network.NetworkManager.syncVehicleDeployScreen(player, factionId);
+            org.espetro.network.NetworkManager.sendVehicleClassSelect(player, factionId);
+        }
+    }
+
+    /**
+     * 强制刷新一辆指定载具到车位（管理员指令，服务端执行）。
+     *
+     * <p>槽位空着时按正常部署处理并登记刷新队列；车位已满或数量已达编制上限时仍然生成，
+     * 但记为「额外载具」——击毁后不会自动重新刷新。{@code replace=true} 时先移除同槽位
+     * 的额外载具再加新的，用于避免无限堆叠。</p>
+     *
+     * @param requestedSlot 1 基槽位；0 = 自动选择第一个未满槽位
+     * @return 结果（成功消息或错误消息）
+     */
+    public ForceRefreshResult forceRefreshVehicle(@Nullable String team, @Nullable String factionId,
+                                                  String vehicleType, int requestedSlot,
+                                                  boolean replace, @Nullable String actor) {
+        if (team == null || team.isBlank() || factionId == null || factionId.isBlank()) {
+            return ForceRefreshResult.fail("§c无法确定攻守阵营或编制，请先选择编制！");
+        }
+        if (vehicleType == null || vehicleType.isBlank()) {
+            return ForceRefreshResult.fail("§c请指定要强制刷新的载具类型！");
+        }
+        if (org.espetro.team.TeamDisplayNames.isVehicleDisabled()) {
+            return ForceRefreshResult.fail("§c火力侦察（SEED）模式禁用所有载具！");
+        }
+        GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
+        if (phase != GamePhase.DEPLOYING && phase != GamePhase.BATTLE) {
+            return ForceRefreshResult.fail("§c只能在部署或战斗阶段强制刷新载具！");
+        }
+        MinecraftServer server = Espetro.getServer();
+        if (server == null) {
+            return ForceRefreshResult.fail("§c服务器未就绪！");
+        }
+        ServerLevel level = org.espetro.mapconfig.BattlefieldContext.requireBattlefield(server);
+        if (level == null || !org.espetro.mapconfig.BattlefieldContext.isActiveBattlefield(level)) {
+            return ForceRefreshResult.fail("§c当前没有进行中的战场！");
+        }
+        VehicleConfig.VehicleTypeConfig cfg = VehicleConfig.getVehicleConfig(factionId, vehicleType);
+        if (cfg == null) {
+            return ForceRefreshResult.fail("§c该编制没有载具类型：" + vehicleType);
+        }
+        String normalizedTeam = team.trim().toUpperCase(Locale.ROOT);
+        int slotCount = cfg.slots.isEmpty() ? 1 : cfg.slots.size();
+        int[] slotCounts = new int[slotCount];
+        for (int i = 0; i < slotCount; i++) {
+            slotCounts[i] = countActiveInSlot(normalizedTeam, factionId, vehicleType, i);
+        }
+        int totalActive = getActiveCount(normalizedTeam, factionId, vehicleType);
+        VehicleForceRefreshPlanner.Plan plan = VehicleForceRefreshPlanner.plan(
+            slotCount, cfg.perMaxCount, cfg.max, totalActive, slotCounts, requestedSlot);
+        if (!plan.valid()) {
+            return ForceRefreshResult.fail("§c" + plan.error());
+        }
+        int slotIndex = plan.slotIndex();
+        if (replace) {
+            int removed = removeForcedExtrasInSlot(normalizedTeam, factionId, vehicleType,
+                slotIndex, server);
+            if (removed > 0) {
+                Espetro.LOGGER.info("[载具强制刷新] 先移除 {} 辆同槽位额外载具", removed);
+            }
+        }
+        VehicleConfig.VehicleSlotConfig slot = cfg.slots.isEmpty() ? null
+            : cfg.slots.get(Math.min(slotIndex, cfg.slots.size() - 1));
+        VehicleConfig.DeploymentPointConfig deployment =
+            resolveSpawnDeployment(cfg, slot, normalizedTeam, slotIndex);
+        BlockPos spawnPos = resolveSpawnPosition(deployment);
+        if (deployment == null || spawnPos == null) {
+            return ForceRefreshResult.fail(
+                "§c该载具未在编制 JSON 中配置当前阵营的 deployment.<team>.position 坐标！");
+        }
+        if (!level.hasChunkAt(spawnPos)) {
+            try {
+                level.getChunkAt(spawnPos);
+            } catch (Exception e) {
+                return ForceRefreshResult.fail("§c载具刷新区块加载失败：" + e.getMessage());
+            }
+        }
+        Entity entity = createVehicleEntity(level, vehicleType, spawnPos, factionId, cfg, slot,
+            deployment.yaw);
+        if (entity == null) {
+            return ForceRefreshResult.fail("§c创建载具实体失败！");
+        }
+        if (!level.addFreshEntity(entity)) {
+            entity.discard();
+            return ForceRefreshResult.fail("§c载具实体未能加入战场！");
+        }
+        trackVehicle(entity, factionId, vehicleType, slotIndex, normalizedTeam, false);
+        if (plan.extra()) {
+            forcedExtraVehicles.add(entity.getUUID());
+        }
+        // 若该槽位原本有排队中的自动刷新（击毁后尚未刷出），先消费一条，避免重复刷出。
+        consumeQueuedRespawn(normalizedTeam, factionId, vehicleType, slotIndex);
+        broadcastVehicleInfoToTeam(normalizedTeam);
+        scheduleSpawnResend(entity);
+        String who = actor == null || actor.isBlank() ? "控制台" : actor;
+        Espetro.LOGGER.info("[载具强制刷新] {} 刷新 {} / {} / {} 槽位{}（额外={}）位置 {}",
+            who, normalizedTeam, factionId, vehicleType, slotIndex, plan.extra(), spawnPos);
+        return ForceRefreshResult.ok("§a已强制刷新 " + getDisplayName(factionId, vehicleType)
+            + "§a（" + normalizedTeam + " / " + factionId + "）槽位 " + (slotIndex + 1)
+            + (plan.extra() ? " §d[额外载具，击毁后不自动刷新]" : "")
+            + " §7位置: " + spawnPos.getX() + ", " + spawnPos.getY() + ", " + spawnPos.getZ());
+    }
+
+    /** 移除某槽位上由强制刷新产生的额外载具实体（不含正常编制载具）。 */
+    private int removeForcedExtrasInSlot(String team, String factionId, String vehicleType,
+                                         int slotIndex, MinecraftServer server) {
+        List<UUID> targets = new ArrayList<>();
+        for (Map.Entry<UUID, ActiveVehicleData> entry : activeVehicleData.entrySet()) {
+            ActiveVehicleData data = entry.getValue();
+            if (forcedExtraVehicles.contains(entry.getKey())
+                && factionId.equals(data.factionId())
+                && vehicleType.equals(data.vehicleType())
+                && team.equalsIgnoreCase(data.team())
+                && data.slotIndex() == slotIndex) {
+                targets.add(entry.getKey());
+            }
+        }
+        int removed = 0;
+        for (UUID id : targets) {
+            Entity entity = findEntity(server, id);
+            if (entity != null && !entity.isRemoved()) {
+                entity.discard();
+            }
+            removeTrackedVehicle(id);
+            removed++;
+        }
+        return removed;
+    }
+
+    /** 强制刷新后消费同槽位一条排队中的自动刷新记录，避免它稍后又刷出一辆。 */
+    private void consumeQueuedRespawn(String team, String factionId, String vehicleType,
+                                      int slotIndex) {
+        RespawnKey key = new RespawnKey(team, factionId, vehicleType, slotIndex);
+        PriorityQueue<Long> queue = autoRespawnQueue.get(key);
+        if (queue == null || queue.isEmpty()) {
+            return;
+        }
+        queue.poll();
+        if (queue.isEmpty()) {
+            autoRespawnQueue.remove(key);
+        }
+        refreshAutoRespawnCooldown(team, factionId, vehicleType);
     }
 
     /**
@@ -1369,11 +1566,19 @@ public class VehicleManager {
 
     public void onVehicleDeath(Entity entity, @Nullable Entity attacker) {
         org.espetro.stats.RoundScoring.forgetVehicle(entity.getUUID());
+        // 额外载具（强制刷新多出来的）击毁后不进入自动刷新队列。
+        boolean forcedExtra = forcedExtraVehicles.contains(entity.getUUID());
         ActiveVehicleData data = removeTrackedVehicle(entity.getUUID());
         if (data != null) {
             org.espetro.stats.RoundScoring.vehicle(attacker, data.team());
             applyVehicleTroopPenalty(data, entity);
-            scheduleAutoRespawn(data.team(), data.factionId(), data.vehicleType(), data.slotIndex());
+            if (forcedExtra) {
+                Espetro.LOGGER.info("额外载具已击毁，不进入自动刷新: {} / {} 槽位{}",
+                    data.team(), data.factionId(), data.slotIndex());
+            } else {
+                scheduleAutoRespawn(data.team(), data.factionId(), data.vehicleType(),
+                    data.slotIndex());
+            }
             broadcastVehicleInfoToTeam(data.team());
         }
     }
@@ -1403,6 +1608,7 @@ public class VehicleManager {
 
     @Nullable
     private ActiveVehicleData removeTrackedVehicle(UUID entityId) {
+        forcedExtraVehicles.remove(entityId);
         activeVehicleIds.remove(entityId);
         vehicleSupplies.remove(entityId);
         ActiveVehicleData data = activeVehicleData.remove(entityId);
@@ -1787,6 +1993,7 @@ public class VehicleManager {
         activeVehicles.clear();
         activeVehicleIds.clear();
         activeVehicleData.clear();
+        forcedExtraVehicles.clear();
         vehicleSupplies.clear();
         cooldowns.clear();
         autoRespawnQueue.clear();

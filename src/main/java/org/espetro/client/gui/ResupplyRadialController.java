@@ -110,6 +110,7 @@ public final class ResupplyRadialController {
         page = 0;
         replacePage();
         menuWasActive = true;
+        InGameTipManager.triggerClient(org.espetro.tips.InGameTipIds.FIRST_RESUPPLY_WHEEL);
     }
 
     public static void onDelta(ResupplyEntryDeltaPacket packet) {

@@ -231,6 +231,10 @@ public class ClassSelectPacket {
 
             // 部署入口统一在 Alt 轮盘，不再发放鱼竿/木棍
             org.espetro.team.TeamPackManager.getInstance().syncTeamPackItem(player);
+            if (org.espetro.vehicle.VehicleSeatAccessPolicy.isVehicleCrew(player)) {
+                org.espetro.tips.InGameTipService.trigger(player,
+                    org.espetro.tips.InGameTipIds.FIRST_CREWMAN_CLASS);
+            }
 
             String team = countManager.getEffectivePlayerTeam(player.getUUID());
             String factionId = countManager.getPlayerFaction(player.getUUID());

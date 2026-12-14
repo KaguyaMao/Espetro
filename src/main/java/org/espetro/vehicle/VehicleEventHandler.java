@@ -66,6 +66,8 @@ public class VehicleEventHandler {
         }
 
         member.sendSystemMessage(Component.literal("§a已向队长申请认领该载具"));
+        org.espetro.tips.InGameTipService.trigger(member,
+            org.espetro.tips.InGameTipIds.VEHICLE_SEAT_DENIED);
         notifyLeaderClaim(sm, member, vehicle, vehicleId, team, squadId);
     }
 
@@ -402,6 +404,26 @@ public class VehicleEventHandler {
 
         Entity vehicle = event.getEntityBeingMounted();
         if (!isSbwVehicle(vehicle)) return;
+
+        // 坐上载具小贴士（首次上车 / 后勤补给车 / 战斗载具进阶控制）
+        org.espetro.tips.InGameTipService.trigger(player,
+            org.espetro.tips.InGameTipIds.FIRST_VEHICLE_MOUNT);
+        VehicleManager vm = VehicleManager.getInstance();
+        String vFaction = vm.getVehicleFactionId(vehicle.getUUID());
+        String vType = vm.getVehicleType(vehicle.getUUID());
+        if (vFaction != null && vType != null) {
+            VehicleConfig.VehicleTypeConfig vCfg = VehicleConfig.getVehicleConfig(vFaction, vType);
+            if (vCfg != null) {
+                if (vCfg.supplyVeh) {
+                    org.espetro.tips.InGameTipService.trigger(player,
+                        org.espetro.tips.InGameTipIds.FIRST_LOGISTICS_VEHICLE);
+                }
+                if (vCfg.fightVeh || (vCfg.vehicleCrewSeats != null && vCfg.vehicleCrewSeats > 0)) {
+                    org.espetro.tips.InGameTipService.trigger(player,
+                        org.espetro.tips.InGameTipIds.FIRST_COMBAT_VEHICLE_CONTROLS);
+                }
+            }
+        }
 
         // 主城阶段不进行小队归属：主城使用原版 SBW 上车（测试/自由使用），
         // 不应污染对局中的载具归属状态。
