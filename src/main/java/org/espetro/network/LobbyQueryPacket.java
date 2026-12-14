@@ -39,6 +39,24 @@ public record LobbyQueryPacket(String page, String key, int offset) {
     private static final int MAX_RESPONSE_BYTES = 524288;
     private static final int MAX_ITEM_PREVIEW_CHARS = 4096;
     private static final int KIT_ITEM_PREVIEW_BUDGET = 65536;
+    private static final org.esradial.es.net.SlidingWindowRateLimiter RATE_LIMITER =
+        new org.esradial.es.net.SlidingWindowRateLimiter(1000L, 12);
+    /** 专用守护线程池，卸载磁盘战报读取与地图缩略图编解码，严禁阻塞服务端主 Tick 线程。 */
+    private static final java.util.concurrent.ExecutorService ASYNC_IO =
+        java.util.concurrent.Executors.newFixedThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "Espetro-Lobby-IO");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+    public static void clearPlayer(UUID playerId) {
+        RATE_LIMITER.clearPlayer(playerId);
+    }
+
+    public static void clearAll() {
+        RATE_LIMITER.clearAll();
+        LobbyMapCatalog.clearPreviewCache();
+    }
     public record Profile(String welcome, RoundReport.Score score, int playTicks, boolean mayDelete) {}
     public record Row(String key, String title, String subtitle, String flag, String icon) {
         public Row(String key, String title, String subtitle) {
@@ -66,6 +84,34 @@ public record LobbyQueryPacket(String page, String key, int offset) {
         ctx.enqueueWork(() -> {
             var player = ctx.getSender();
             if (player == null || !GameStateManager.getInstance().getCurrentPhase().isLobbyLike()) return;
+            if (!RATE_LIMITER.tryAcquire(player.getUUID())) return;
+
+            if (isAsyncIoPage(page)) {
+                UUID playerId = player.getUUID();
+                boolean isOp = player.hasPermissions(2);
+                net.minecraft.server.MinecraftServer server = player.server;
+                ASYNC_IO.execute(() -> {
+                    Object asyncResult;
+                    try {
+                        asyncResult = queryAsyncIo(isOp);
+                    } catch (IllegalArgumentException e) {
+                        asyncResult = null;
+                    } catch (IOException e) {
+                        Espetro.LOGGER.warn("Lobby archive operation failed", e);
+                        asyncResult = null;
+                    }
+                    String payload = serializeResponse(asyncResult);
+                    server.execute(() -> {
+                        ServerPlayer target = server.getPlayerList().getPlayer(playerId);
+                        if (target != null && GameStateManager.getInstance().getCurrentPhase().isLobbyLike()) {
+                            NetworkManager.NET.send(PacketDistributor.PLAYER.with(() -> target),
+                                new Response(page, key, offset, payload));
+                        }
+                    });
+                });
+                return;
+            }
+
             Object result;
             try {
                 result = query(player);
@@ -75,11 +121,61 @@ public record LobbyQueryPacket(String page, String key, int offset) {
                 Espetro.LOGGER.warn("Lobby archive operation failed", e);
                 result = null;
             }
-            String payload = JSON.toJson(result);
-            if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_RESPONSE_BYTES) payload = "null";
-            NetworkManager.NET.send(PacketDistributor.PLAYER.with(() -> player), new Response(page, key, offset, payload));
+            NetworkManager.NET.send(PacketDistributor.PLAYER.with(() -> player),
+                new Response(page, key, offset, serializeResponse(result)));
         });
         ctx.setPacketHandled(true);
+    }
+
+    private static boolean isAsyncIoPage(String page) {
+        return "maps".equals(page) || "map".equals(page)
+            || "archive".equals(page) || "replay".equals(page) || "delete".equals(page);
+    }
+
+    private static String serializeResponse(Object result) {
+        String payload = JSON.toJson(result);
+        if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_RESPONSE_BYTES) {
+            return "null";
+        }
+        return payload;
+    }
+
+    private Object queryAsyncIo(boolean isOp) throws IOException {
+        return switch (page) {
+            case "maps" -> ExternalConfigBootstrap.getUsableMaps().stream().map(map -> {
+                var bounds = LobbyMapCatalog.bounds(map);
+                String size = bounds == null ? "尺寸未配置" :
+                    "%.0f × %.0f 格".formatted(bounds.maxX() - bounds.minX(), bounds.maxZ() - bounds.minZ());
+                var routes = LobbyMapCatalog.routes(map);
+                var modes = routes.stream().map(LobbyMapCatalog.Route::mode).distinct().map(mode ->
+                    mode + " " + routes.stream().filter(route -> route.mode().equals(mode))
+                        .map(LobbyMapCatalog.Route::preset).distinct().count() + " 套").toList();
+                return new Row(map.mapFolder, map.displayName, size + "　" + String.join(" / ", modes));
+            }).toList();
+            case "map" -> ExternalConfigBootstrap.findByMapFolder(key).filter(map -> map.usable).map(map -> {
+                var bases = new java.util.ArrayList<Base>();
+                map.spawnPoints.attackPoints.forEach(p -> bases.add(new Base(true, p)));
+                map.spawnPoints.defendPoints.forEach(p -> bases.add(new Base(false, p)));
+                return new MapDetail(map.displayName, map.esPoints == null ? "" : map.esPoints.objectiveMode,
+                    LobbyMapCatalog.bounds(map), bases, LobbyMapCatalog.routes(map),
+                    map.esPoints == null ? "" : map.esPoints.backgroundSha256, LobbyMapCatalog.preview(map));
+            }).orElse(null);
+            case "archive" -> LobbyArchive.list(key, offset);
+            case "replay" -> {
+                var entry = LobbyArchive.read(UUID.fromString(key));
+                if (entry == null) yield null;
+                var frame = entry.frames().stream().filter(f -> f.tick() <= offset)
+                    .max(java.util.Comparator.comparingInt(LobbyArchive.Frame::tick)).orElse(null);
+                var bounds = entry.summary().bounds();
+                if (bounds == null) bounds = ExternalConfigBootstrap.findByMapFolder(entry.summary().map())
+                    .map(LobbyMapCatalog::bounds).orElse(null);
+                var report = entry.report().forPublicDisplay();
+                yield new Replay(entry.summary(), bounds, report.initialAttack(), report.initialDefend(),
+                    report.tickets(), frame);
+            }
+            case "delete" -> isOp && LobbyArchive.delete(UUID.fromString(key));
+            default -> null;
+        };
     }
 
     private Object query(ServerPlayer player) throws IOException {

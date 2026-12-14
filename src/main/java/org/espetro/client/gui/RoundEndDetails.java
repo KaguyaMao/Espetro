@@ -208,13 +208,12 @@ final class RoundEndDetails {
         }
         if (reason.cause() == RoundReport.Cause.VEHICLE) {
             String[] spec = reason.icon().split("\\|", 2);
-            try {
-                var resolved = (ResourceLocation) Class.forName("com.example.espoints.tactical.FriendlyVehicleIcons")
-                    .getMethod("texture", String.class, String.class)
-                    .invoke(null, spec[0], spec.length == 2 ? spec[1] : "");
-                if (resolved != null && Minecraft.getInstance().getResourceManager().getResource(resolved).isPresent()) return resolved;
-            } catch (ReflectiveOperationException | LinkageError absent) {
-                // The integration is optional.
+            ResourceLocation resolved = org.esradial.es.api.EsServices
+                .find(org.esradial.es.api.TacticalMapService.class)
+                .map(map -> map.resolveVehicleIcon(spec[0], spec.length == 2 ? spec[1] : ""))
+                .orElse(null);
+            if (resolved != null && Minecraft.getInstance().getResourceManager().getResource(resolved).isPresent()) {
+                return resolved;
             }
         }
         String fallback = switch (reason.cause()) {

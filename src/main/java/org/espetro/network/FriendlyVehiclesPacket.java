@@ -27,7 +27,7 @@ public final class FriendlyVehiclesPacket {
     }
 
     public static FriendlyVehiclesPacket read(FriendlyByteBuf buf) {
-        int count = buf.readVarInt();
+        int count = org.esradial.es.net.CodecBounds.requireCount(buf.readVarInt(), 512, "friendlyVehicles");
         List<UUID> ids = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             ids.add(buf.readUUID());

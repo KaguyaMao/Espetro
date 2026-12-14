@@ -8,26 +8,30 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraftforge.fml.ModList;
 import org.espetro.Espetro;
-import org.espetro.kubejs.commander.EspetroCommanderSkills;
-import org.espetro.kubejs.commander.KubeCommanderSkillDefinition;
-import org.espetro.kubejs.commander.KubeCommanderSkillEvent;
-import org.espetro.kubejs.commander.SkillUserRole;
+import org.espetro.commander.ArtilleryStrikeScheduler;
+import org.espetro.commander.BuiltInCommanderSkills;
+import org.espetro.commander.CommanderSkillContext;
+import org.espetro.commander.CommanderSkillDefinition;
+import org.espetro.commander.CommanderSkillRegistry;
 import org.espetro.network.NetworkManager;
+import org.esradial.es.api.ArtillerySupportService;
+import org.esradial.es.api.EsServices;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * 指挥官与小队长战术技能运行时管理器（纯 Java 实现，无 KubeJS/Rhino 依赖）。
+ */
 public class CommanderSkillManager {
 
     private static CommanderSkillManager INSTANCE;
-    private static final String ESPOINTS_ARTILLERY_PACKET_CLASS_NAME =
-        "com.example.espoints.network.OpenArtillerySupportMapMessage";
     private static final int MAX_ARTILLERY_REQUEST_HISTORY = 128;
 
     private final Map<UUID, Map<String, Long>> cooldownEndTicks = new HashMap<>();
@@ -47,45 +51,16 @@ public class CommanderSkillManager {
                               boolean targetMap,
                               boolean canUse,
                               String phase) {
-        public String getId() {
-            return id;
-        }
-
-        public String getDisplayName() {
-            return displayName;
-        }
-
-        public boolean isRegistered() {
-            return registered;
-        }
-
-        public boolean isCommander() {
-            return commander;
-        }
-
-        public boolean isPhaseAllowed() {
-            return phaseAllowed;
-        }
-
-        public boolean isOnCooldown() {
-            return onCooldown;
-        }
-
-        public int getCooldownSeconds() {
-            return cooldownSeconds;
-        }
-
-        public boolean isTargetMap() {
-            return targetMap;
-        }
-
-        public boolean canUse() {
-            return canUse;
-        }
-
-        public String getPhase() {
-            return phase;
-        }
+        public String getId() { return id; }
+        public String getDisplayName() { return displayName; }
+        public boolean isRegistered() { return registered; }
+        public boolean isCommander() { return commander; }
+        public boolean isPhaseAllowed() { return phaseAllowed; }
+        public boolean isOnCooldown() { return onCooldown; }
+        public int getCooldownSeconds() { return cooldownSeconds; }
+        public boolean isTargetMap() { return targetMap; }
+        public boolean canUse() { return canUse; }
+        public String getPhase() { return phase; }
     }
 
     public record ArtillerySupportRequest(UUID commanderId,
@@ -100,70 +75,22 @@ public class CommanderSkillManager {
                                           BlockPos blockPos,
                                           long gameTime,
                                           long createdAtMillis) {
-        public UUID getCommanderId() {
-            return commanderId;
-        }
-
-        public String getCommanderName() {
-            return commanderName;
-        }
-
-        public String getSkillId() {
-            return skillId;
-        }
-
-        public String getSkillName() {
-            return skillName;
-        }
-
-        public String getTeam() {
-            return team;
-        }
-
-        public ResourceKey<Level> getDimension() {
-            return dimension;
-        }
-
-        public String getDimensionId() {
-            return dimension.location().toString();
-        }
-
-        public double getX() {
-            return x;
-        }
-
-        public double getY() {
-            return y;
-        }
-
-        public double getZ() {
-            return z;
-        }
-
-        public BlockPos getBlockPos() {
-            return blockPos;
-        }
-
-        public int getBlockX() {
-            return blockPos.getX();
-        }
-
-        public int getBlockY() {
-            return blockPos.getY();
-        }
-
-        public int getBlockZ() {
-            return blockPos.getZ();
-        }
-
-        public long getGameTime() {
-            return gameTime;
-        }
-
-        public long getCreatedAtMillis() {
-            return createdAtMillis;
-        }
-
+        public UUID getCommanderId() { return commanderId; }
+        public String getCommanderName() { return commanderName; }
+        public String getSkillId() { return skillId; }
+        public String getSkillName() { return skillName; }
+        public String getTeam() { return team; }
+        public ResourceKey<Level> getDimension() { return dimension; }
+        public String getDimensionId() { return dimension.location().toString(); }
+        public double getX() { return x; }
+        public double getY() { return y; }
+        public double getZ() { return z; }
+        public BlockPos getBlockPos() { return blockPos; }
+        public int getBlockX() { return blockPos.getX(); }
+        public int getBlockY() { return blockPos.getY(); }
+        public int getBlockZ() { return blockPos.getZ(); }
+        public long getGameTime() { return gameTime; }
+        public long getCreatedAtMillis() { return createdAtMillis; }
         public ServerPlayer getCommander() {
             MinecraftServer server = Espetro.getServer();
             return server == null ? null : server.getPlayerList().getPlayer(commanderId);
@@ -183,62 +110,59 @@ public class CommanderSkillManager {
 
     public static void init() {
         INSTANCE = new CommanderSkillManager();
+        BuiltInCommanderSkills.registerAll();
     }
 
     public boolean activateSkill(ServerPlayer commander, CommanderSkillType skillType) {
-        if (commander == null || skillType == null) return false;
+        if (commander == null || skillType == null) {
+            return false;
+        }
         return activateSkill(commander, skillType.getId());
     }
 
     public boolean activateSkill(ServerPlayer commander, String skillId) {
-        if (commander == null || skillId == null || skillId.isBlank()) return false;
-
-        KubeCommanderSkillDefinition definition = EspetroCommanderSkills.getDefinition(skillId);
-        if (definition == null) {
-            Espetro.sendToPlayer(commander, "\u00a7c未配置技能: " + skillId
-                + "，请在 KubeJS startup_scripts 中注册 Espetro 技能。");
+        if (commander == null || skillId == null || skillId.isBlank()) {
             return false;
         }
-
+        CommanderSkillDefinition definition = CommanderSkillRegistry.getDefinition(skillId);
+        if (definition == null) {
+            Espetro.sendToPlayer(commander, "§c未注册的指挥官技能: " + skillId);
+            return false;
+        }
         if (!canPlayerUseSkill(commander, definition)) {
-            Espetro.sendToPlayer(commander, "\u00a7c你没有权限使用该技能（需要: "
+            Espetro.sendToPlayer(commander, "§c你没有权限使用该技能（需要: "
                 + definition.allowedRolesWire() + "）");
             return false;
         }
-
         GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
         if (phase != GamePhase.BATTLE) {
             Espetro.sendToPlayer(commander, phase == GamePhase.DEPLOYING
-                ? "\u00a7c部署阶段不可使用指挥官技能，进入对战阶段后才开放。"
-                : "\u00a7c当前阶段无法使用技能！");
+                ? "§c部署阶段不可使用指挥官技能，进入对战阶段后才开放。"
+                : "§c当前阶段无法使用技能！");
             return false;
         }
-
         if (isOnCooldown(commander.getUUID(), skillId)) {
             int remaining = getRemainingCooldownSeconds(commander.getUUID(), skillId);
-            Espetro.sendToPlayer(commander, "\u00a7c技能冷却中，剩余 " + remaining + " 秒");
+            Espetro.sendToPlayer(commander, "§c技能冷却中，剩余 " + remaining + " 秒");
             return false;
         }
 
-        boolean success;
         if (definition.isTargetMapTrigger()) {
-            success = beginArtilleryTargetSelection(commander, definition.id());
-        } else {
-            KubeCommanderSkillEvent event = EspetroCommanderSkills.event(
-                definition, commander, normalizeTeam(Espetro.getPlayerTeam(commander)));
-            success = EspetroCommanderSkills.execute(definition, event);
-            if (success) {
-                finishCommanderSkill(commander, skillId, definition.displayName(),
-                    definition.cooldownSeconds() * 20L);
-            }
+            return beginArtilleryTargetSelection(commander, definition.id());
+        }
+
+        CommanderSkillContext ctx = CommanderSkillContext.activate(
+            definition, commander, normalizeTeam(Espetro.getPlayerTeam(commander)));
+        boolean success = CommanderSkillRegistry.execute(definition.id(), ctx);
+        if (success) {
+            finishCommanderSkill(commander, definition.id(), definition.displayName(),
+                definition.cooldownSeconds() * 20L);
         }
         return success;
     }
 
-    /**
-     * 玩家是否满足技能声明的 usableBy 角色（指挥官 / 小队长，满足其一即可）。
-     */
-    public boolean canPlayerUseSkill(ServerPlayer player, KubeCommanderSkillDefinition definition) {
+    /** 玩家是否满足技能声明的使用角色（指挥官 / 小队长）。 */
+    public boolean canPlayerUseSkill(ServerPlayer player, CommanderSkillDefinition definition) {
         if (player == null || definition == null) {
             return false;
         }
@@ -246,59 +170,48 @@ public class CommanderSkillManager {
         if (definition.allowsCommander() && VoteManager.getInstance().isCommander(uuid)) {
             return true;
         }
-        if (definition.allowsSquadLeader() && SquadManager.getInstance().isSquadLeader(uuid)) {
-            return true;
-        }
-        return false;
+        return definition.allowsSquadLeader() && SquadManager.getInstance().isSquadLeader(uuid);
     }
 
     public boolean canPlayerUseSkill(ServerPlayer player, String skillId) {
-        return canPlayerUseSkill(player, EspetroCommanderSkills.getDefinition(skillId));
+        return canPlayerUseSkill(player, CommanderSkillRegistry.getDefinition(skillId));
     }
 
     public boolean beginArtilleryTargetSelection(ServerPlayer commander) {
-        return beginArtilleryTargetSelection(commander, EspetroCommanderSkills.DEFAULT_ARTILLERY_SKILL_ID);
+        return beginArtilleryTargetSelection(commander, CommanderSkillRegistry.DEFAULT_ARTILLERY_SKILL_ID);
     }
 
     public boolean beginArtilleryTargetSelection(ServerPlayer commander, String skillId) {
         if (commander == null) {
             return false;
         }
-        if (!ModList.get().isLoaded("espoints")) {
-            Espetro.sendToPlayer(commander, "\u00a7c该指挥官技能需要安装 ESPoints 才能打开战术地图。");
+        Optional<ArtillerySupportService> service = EsServices.find(ArtillerySupportService.class);
+        if (service.isEmpty()) {
+            Espetro.sendToPlayer(commander, "§c该指挥官技能需要安装 ESPoints 才能打开战术选点地图。");
             return false;
         }
-
-        try {
-            Class<?> packetClass = Class.forName(ESPOINTS_ARTILLERY_PACKET_CLASS_NAME);
-            String targetMode = artilleryTargetMode(skillId);
-            try {
-                packetClass.getMethod("sendTo", ServerPlayer.class, String.class)
-                    .invoke(null, commander, targetMode);
-            } catch (NoSuchMethodException legacy) {
-                // 旧版 EsPoints 只支持单参数：仍可用（一律按点选处理）
-                packetClass.getMethod("sendTo", ServerPlayer.class).invoke(null, commander);
-            }
-            pendingTargetSkillIds.put(commander.getUUID(),
-                skillId == null || skillId.isBlank() ? EspetroCommanderSkills.DEFAULT_ARTILLERY_SKILL_ID : skillId);
-            return true;
-        } catch (ReflectiveOperationException e) {
-            Espetro.LOGGER.warn("无法通过 ESPoints 打开指挥官技能战术地图", e);
-            Espetro.sendToPlayer(commander, "\u00a7cESPoints 不支持指挥官技能选点接口，请确认双方模组版本一致。");
-            return false;
+        String resolvedSkillId = (skillId == null || skillId.isBlank())
+            ? CommanderSkillRegistry.DEFAULT_ARTILLERY_SKILL_ID : skillId;
+        String targetMode = artilleryTargetMode(resolvedSkillId);
+        boolean opened = service.get().openTargetMap(commander, targetMode);
+        if (opened) {
+            pendingTargetSkillIds.put(commander.getUUID(), resolvedSkillId);
         }
+        return opened;
     }
 
-    /** 技能的选点形态：徐进弹幕为 line（按住右键画线），其余为 point。 */
+    /** 技能的选点形态：徐进弹幕为 {@code line}，其余为 {@code point}。 */
     public static String artilleryTargetMode(String skillId) {
-        KubeCommanderSkillDefinition definition = EspetroCommanderSkills.getDefinition(skillId);
-        String trigger = definition == null ? "" : String.valueOf(definition.trigger());
-        return trigger.contains("line") || trigger.contains("barrage") ? "line" : "point";
+        CommanderSkillDefinition definition = CommanderSkillRegistry.getDefinition(skillId);
+        if (definition == null) {
+            return "point";
+        }
+        return definition.triggerType() == CommanderSkillDefinition.TriggerType.TARGET_LINE
+            ? "line" : "point";
     }
 
     /**
-     * 提交徐进弹幕的直线（起点 + 终点）。
-     * 校验与定点炮击一致，随后把两点交给 KubeJS 沿直线布置各轮弹幕，并广播长方形覆盖区。
+     * 提交徐进弹幕起止线段：统一复用 {@link CommanderSkillRegistry} 与 {@link ArtilleryStrikeScheduler}。
      */
     public boolean submitBarrageTarget(ServerPlayer commander, double startX, double startZ,
                                        double endX, double endZ) {
@@ -306,32 +219,8 @@ public class CommanderSkillManager {
             || !Double.isFinite(endX) || !Double.isFinite(endZ)) {
             return false;
         }
-        UUID commanderId = commander.getUUID();
-        String skillId = pendingTargetSkillIds.getOrDefault(
-            commanderId, EspetroCommanderSkills.DEFAULT_ARTILLERY_SKILL_ID);
-        KubeCommanderSkillDefinition definition = EspetroCommanderSkills.getDefinition(skillId);
-        String skillName = definition != null ? definition.displayName() : "选点技能";
-        if (definition == null || !canPlayerUseSkill(commander, definition)) {
-            Espetro.sendToPlayer(commander, "\u00a7c你没有权限提交" + skillName + "坐标！");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
-        }
-        GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
-        if (phase != GamePhase.BATTLE && phase != GamePhase.DEPLOYING) {
-            Espetro.sendToPlayer(commander, "\u00a7c当前阶段无法提交" + skillName + "坐标！");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
-        }
-        if (isOnCooldown(commander.getUUID(), skillId)) {
-            int remaining = getRemainingCooldownSeconds(commander.getUUID(), skillId);
-            Espetro.sendToPlayer(commander, "\u00a7c" + skillName + "冷却中，剩余 " + remaining + " 秒");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
-        }
-        String commanderTeam = normalizeTeam(Espetro.getPlayerTeam(commander));
-        if (commanderTeam == null) {
-            Espetro.sendToPlayer(commander, "\u00a7c你不属于任何阵营，无法提交" + skillName + "坐标！");
-            pendingTargetSkillIds.remove(commanderId);
+        TargetCheckResult check = validateTargetSubmission(commander);
+        if (check == null) {
             return false;
         }
 
@@ -339,159 +228,125 @@ public class CommanderSkillManager {
         BlockPos startBlock = resolveArtilleryTargetBlock(level, startX, startZ);
         BlockPos endBlock = resolveArtilleryTargetBlock(level, endX, endZ);
         ArtillerySupportRequest request = new ArtillerySupportRequest(
-            commander.getUUID(),
-            commander.getName().getString(),
-            definition.id(),
-            skillName,
-            commanderTeam,
-            level.dimension(),
-            startX,
-            startBlock.getY(),
-            startZ,
-            startBlock,
-            level.getGameTime(),
-            System.currentTimeMillis());
+            commander.getUUID(), commander.getName().getString(),
+            check.definition().id(), check.definition().displayName(),
+            check.team(), level.dimension(), startX, startBlock.getY(), startZ,
+            startBlock, level.getGameTime(), System.currentTimeMillis());
 
-        pendingTargetSkillIds.remove(commanderId);
-        // 与定点炮击是同一个技能、同一个冷却：这里直接在 Java 端排程徐进弹幕，
-        // 不经过 KubeJS，避免依赖服务端脚本版本。
-        ArtilleryBarrageExecutor.start(level, startX, startZ, endX, endZ, -1);
-        finishCommanderSkill(commander, skillId, definition.displayName(),
-            definition.cooldownSeconds() * 20L);
+        CommanderSkillContext ctx = CommanderSkillContext.lineTarget(
+            check.definition(), request, commander, level, startBlock, endX, endZ);
+        if (!CommanderSkillRegistry.execute(check.definition().id(), ctx)) {
+            return false;
+        }
+        recordRequest(request);
+        finishCommanderSkill(commander, check.definition().id(), check.definition().displayName(),
+            check.definition().cooldownSeconds() * 20L);
 
-        // 本方地图上显示长方形覆盖区（线两侧各覆盖半径，弹着点都落在其中）
         ArtilleryZoneBridge.showZone(
-            commanderTeam,
-            "line",
-            startX,
-            startZ,
-            endX,
-            endZ,
-            ArtilleryZoneBridge.COVERAGE_RADIUS,
-            definition.icon(),
-            level.dimension().location().toString(),
-            ArtilleryZoneBridge.ZONE_DURATION_MS);
-        Espetro.sendToPlayer(commander, "\u00a7a" + skillName + "弹幕已确认: "
-            + startBlock.getX() + ", " + startBlock.getZ() + " → "
-            + endBlock.getX() + ", " + endBlock.getZ());
-        Espetro.LOGGER.info("指挥官 {} 提交 {} 弹幕: ({}, {}) → ({}, {})",
-            commander.getName().getString(), skillName,
+            check.team(), "line", startX, startZ, endX, endZ,
+            ArtilleryZoneBridge.COVERAGE_RADIUS, check.definition().icon(),
+            level.dimension().location().toString(), ArtilleryZoneBridge.ZONE_DURATION_MS);
+        Espetro.LOGGER.info("指挥官 {} 提交 {} 徐进弹幕: ({}, {}) → ({}, {})",
+            commander.getName().getString(), check.definition().displayName(),
             startBlock.getX(), startBlock.getZ(), endBlock.getX(), endBlock.getZ());
         return true;
     }
 
+    /** 提交定点炮击坐标。 */
     public boolean submitArtillerySupportTarget(ServerPlayer commander, double x, double z) {
         if (commander == null || !Double.isFinite(x) || !Double.isFinite(z)) {
             return false;
         }
-
-        UUID commanderId = commander.getUUID();
-        String skillId = pendingTargetSkillIds.getOrDefault(commanderId, EspetroCommanderSkills.DEFAULT_ARTILLERY_SKILL_ID);
-        KubeCommanderSkillDefinition definition = EspetroCommanderSkills.getDefinition(skillId);
-        String skillName = definition != null ? definition.displayName() : "选点技能";
-        if (definition == null || !canPlayerUseSkill(commander, definition)) {
-            Espetro.sendToPlayer(commander, "\u00a7c你没有权限提交" + skillName + "坐标！");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
-        }
-
-        GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
-        if (phase != GamePhase.BATTLE && phase != GamePhase.DEPLOYING) {
-            Espetro.sendToPlayer(commander, "\u00a7c当前阶段无法提交" + skillName + "坐标！");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
-        }
-
-        if (isOnCooldown(commander.getUUID(), skillId)) {
-            int remaining = getRemainingCooldownSeconds(commander.getUUID(), skillId);
-            Espetro.sendToPlayer(commander, "\u00a7c" + skillName + "冷却中，剩余 " + remaining + " 秒");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
-        }
-
-        String commanderTeam = normalizeTeam(Espetro.getPlayerTeam(commander));
-        if (commanderTeam == null) {
-            Espetro.sendToPlayer(commander, "\u00a7c你不属于任何阵营，无法提交" + skillName + "坐标！");
-            pendingTargetSkillIds.remove(commanderId);
+        TargetCheckResult check = validateTargetSubmission(commander);
+        if (check == null) {
             return false;
         }
 
         ServerLevel level = commander.serverLevel();
         BlockPos targetBlock = resolveArtilleryTargetBlock(level, x, z);
         ArtillerySupportRequest request = new ArtillerySupportRequest(
-            commander.getUUID(),
-            commander.getName().getString(),
-            definition != null ? definition.id() : skillId,
-            skillName,
-            commanderTeam,
-            level.dimension(),
-            x,
-            targetBlock.getY(),
-            z,
-            targetBlock,
-            level.getGameTime(),
-            System.currentTimeMillis()
-        );
+            commander.getUUID(), commander.getName().getString(),
+            check.definition().id(), check.definition().displayName(),
+            check.team(), level.dimension(), x, targetBlock.getY(), z,
+            targetBlock, level.getGameTime(), System.currentTimeMillis());
 
-        if (definition == null) {
-            Espetro.sendToPlayer(commander, "\u00a7c未找到" + skillName
-                + "配置，请在 KubeJS startup_scripts 中注册该指挥官技能。");
-            pendingTargetSkillIds.remove(commanderId);
+        CommanderSkillContext ctx = CommanderSkillContext.pointTarget(
+            check.definition(), request, commander, level, targetBlock);
+        if (!CommanderSkillRegistry.execute(check.definition().id(), ctx)) {
             return false;
+        }
+        recordRequest(request);
+        finishCommanderSkill(commander, check.definition().id(), check.definition().displayName(),
+            check.definition().cooldownSeconds() * 20L);
+
+        ArtilleryZoneBridge.showZone(
+            check.team(), "circle", x, z, 0.0D, 0.0D,
+            ArtilleryZoneBridge.COVERAGE_RADIUS, check.definition().icon(),
+            level.dimension().location().toString(), ArtilleryZoneBridge.ZONE_DURATION_MS);
+        Espetro.LOGGER.info("指挥官 {} 提交 {} 定点坐标: {} {} {} ({})",
+            commander.getName().getString(), check.definition().displayName(),
+            targetBlock.getX(), targetBlock.getY(), targetBlock.getZ(), request.getDimensionId());
+        return true;
+    }
+
+    private record TargetCheckResult(CommanderSkillDefinition definition, String team) {
+    }
+
+    private TargetCheckResult validateTargetSubmission(ServerPlayer commander) {
+        UUID commanderId = commander.getUUID();
+        String skillId = pendingTargetSkillIds.remove(commanderId);
+        if (skillId == null || skillId.isBlank()) {
+            skillId = CommanderSkillRegistry.DEFAULT_ARTILLERY_SKILL_ID;
+        }
+        CommanderSkillDefinition definition = CommanderSkillRegistry.getDefinition(skillId);
+        String skillName = definition != null ? definition.displayName() : "选点技能";
+        if (definition == null || !canPlayerUseSkill(commander, definition)) {
+            Espetro.sendToPlayer(commander, "§c你没有权限提交" + skillName + "坐标！");
+            return null;
         }
         if (!definition.isTargetMapTrigger()) {
-            Espetro.sendToPlayer(commander, "\u00a7c" + skillName + "不再是战术地图选点技能，请重新打开技能界面。");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
+            Espetro.sendToPlayer(commander, "§c" + skillName + "不支持战术地图选点。");
+            return null;
         }
-        KubeCommanderSkillEvent event = EspetroCommanderSkills.targetEvent(
-            definition, request, commander, level, targetBlock);
-        if (!EspetroCommanderSkills.execute(definition, event)) {
-            Espetro.sendToPlayer(commander, "\u00a7c" + skillName + "KubeJS 回调执行失败，请检查服务端日志。");
-            pendingTargetSkillIds.remove(commanderId);
-            return false;
+        GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
+        if (phase != GamePhase.BATTLE) {
+            Espetro.sendToPlayer(commander, "§c仅在对战阶段可提交" + skillName + "坐标！");
+            return null;
         }
-        pendingTargetSkillIds.remove(commanderId);
+        if (isOnCooldown(commanderId, definition.id())) {
+            int remaining = getRemainingCooldownSeconds(commanderId, definition.id());
+            Espetro.sendToPlayer(commander, "§c" + skillName + "冷却中，剩余 " + remaining + " 秒");
+            return null;
+        }
+        String team = normalizeTeam(Espetro.getPlayerTeam(commander));
+        if (team == null) {
+            Espetro.sendToPlayer(commander, "§c你不属于任何阵营，无法提交" + skillName + "坐标！");
+            return null;
+        }
+        return new TargetCheckResult(definition, team);
+    }
 
+    private void recordRequest(ArtillerySupportRequest request) {
         synchronized (artillerySupportRequests) {
             while (artillerySupportRequests.size() >= MAX_ARTILLERY_REQUEST_HISTORY) {
                 artillerySupportRequests.remove(0);
             }
             artillerySupportRequests.add(request);
         }
-
-        finishCommanderSkill(commander, skillId, definition.displayName(), definition.cooldownSeconds() * 20L);
-
-        // 本方地图上显示炮击覆盖区（红边 + 红色半透明底，圆中心画火炮图标），结束后自动消失
-        ArtilleryZoneBridge.showZone(
-            commanderTeam,
-            "circle",
-            x,
-            z,
-            0.0D,
-            0.0D,
-            ArtilleryZoneBridge.COVERAGE_RADIUS,
-            definition.icon(),
-            level.dimension().location().toString(),
-            ArtilleryZoneBridge.ZONE_DURATION_MS);
-        Espetro.sendToPlayer(commander, "\u00a7a" + skillName + "坐标已提交: "
-            + targetBlock.getX() + ", " + targetBlock.getY() + ", " + targetBlock.getZ());
-        Espetro.LOGGER.info("指挥官 {} 提交 {} 坐标: {} {} {} ({})",
-            commander.getName().getString(), skillName, targetBlock.getX(), targetBlock.getY(), targetBlock.getZ(),
-            request.getDimensionId());
-        return true;
     }
 
     private BlockPos resolveArtilleryTargetBlock(ServerLevel level, double x, double z) {
         int blockX = Mth.floor(x);
         int blockZ = Mth.floor(z);
-        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, blockX, blockZ);
+        int y = level.hasChunk(blockX >> 4, blockZ >> 4)
+            ? level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, blockX, blockZ)
+            : level.getSeaLevel();
         return new BlockPos(blockX, y, blockZ);
     }
 
     private void finishCommanderSkill(ServerPlayer commander, String skillId, String displayName, long cooldownTicks) {
         if (org.espetro.debug.EspetroDebugRules.skillNoCooldown()) {
-            cooldownTicks = 0L;   // 调试模式：不写冷却
+            cooldownTicks = 0L;
         }
         cooldownEndTicks
             .computeIfAbsent(commander.getUUID(), k -> new HashMap<>())
@@ -504,34 +359,23 @@ public class CommanderSkillManager {
             String roleLabel = VoteManager.getInstance().isCommander(commander.getUUID())
                 ? "指挥官"
                 : (SquadManager.getInstance().isSquadLeader(commander.getUUID()) ? "队长" : "玩家");
-            Espetro.broadcastToTeam(team, "\u00a76\u26a1 " + roleLabel + " "
+            Espetro.broadcastToTeam(team, "§6⚡ " + roleLabel + " "
                 + commander.getName().getString() + " 发动了 " + displayName + "！");
         }
     }
 
-    /**
-     * 进入对战阶段时，为所有可使用者把技能冷却起算。
-     *
-     * <p>部署阶段禁止使用技能，因此冷却不从开局就算；统一在部署阶段结束那一刻起算。</p>
-     */
+    /** 进入对战阶段时统一为所有有权限者起算初始冷却。 */
     public void armSkillCooldownsOnBattleStart() {
-        net.minecraft.server.MinecraftServer server = Espetro.getServer();
-        if (server == null) {
+        MinecraftServer server = Espetro.getServer();
+        if (server == null || org.espetro.debug.EspetroDebugRules.skillNoCooldown(server)) {
             return;
         }
-        if (org.espetro.debug.EspetroDebugRules.skillNoCooldown(server)) {
-            return;   // 调试模式：不预先起算冷却
-        }
         long now = getServerTick();
-        for (net.minecraft.server.level.ServerPlayer player : server.getPlayerList().getPlayers()) {
-            Map<String, Long> perSkill = cooldownEndTicks.computeIfAbsent(
-                player.getUUID(), k -> new HashMap<>());
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            Map<String, Long> perSkill = cooldownEndTicks.computeIfAbsent(player.getUUID(), k -> new HashMap<>());
             boolean changed = false;
-            for (KubeCommanderSkillDefinition definition : EspetroCommanderSkills.getDefinitions()) {
-                if (definition == null || !definition.enabled()) {
-                    continue;
-                }
-                if (!canPlayerUseSkill(player, definition)) {
+            for (CommanderSkillDefinition definition : CommanderSkillRegistry.getDefinitions()) {
+                if (definition == null || !definition.enabled() || !canPlayerUseSkill(player, definition)) {
                     continue;
                 }
                 perSkill.put(definition.id(), now + definition.cooldownSeconds() * 20L);
@@ -541,7 +385,7 @@ public class CommanderSkillManager {
                 NetworkManager.sendCommanderSkillSync(player);
             }
         }
-        Espetro.LOGGER.info("对战阶段开始：已为在线玩家起算指挥官技能冷却");
+        Espetro.LOGGER.info("对战阶段开始：已为在线指挥官与队长起算技能冷却");
     }
 
     public boolean isOnCooldown(UUID uuid, CommanderSkillType type) {
@@ -550,13 +394,12 @@ public class CommanderSkillManager {
 
     public boolean isOnCooldown(UUID uuid, String skillId) {
         if (org.espetro.debug.EspetroDebugRules.skillNoCooldown()) {
-            return false;   // 调试模式：技能无冷却
+            return false;
         }
         Map<String, Long> map = cooldownEndTicks.get(uuid);
         if (map == null) return false;
         Long endTick = map.get(skillId);
-        if (endTick == null) return false;
-        return getServerTick() < endTick;
+        return endTick != null && getServerTick() < endTick;
     }
 
     public int getRemainingCooldownSeconds(UUID uuid, CommanderSkillType type) {
@@ -575,21 +418,19 @@ public class CommanderSkillManager {
     public Map<String, Integer> getCooldownData(UUID uuid) {
         Map<String, Integer> data = new HashMap<>();
         for (SkillView view : getSkillViews()) {
-            int remaining = getRemainingCooldownSeconds(uuid, view.id());
-            data.put(view.id(), remaining);
+            data.put(view.id(), getRemainingCooldownSeconds(uuid, view.id()));
         }
         return data;
     }
 
     public SkillStatus getSkillStatus(ServerPlayer commander, String skillId) {
         String normalizedSkillId = skillId == null ? "" : skillId.trim();
-        KubeCommanderSkillDefinition definition = EspetroCommanderSkills.getDefinition(normalizedSkillId);
+        CommanderSkillDefinition definition = CommanderSkillRegistry.getDefinition(normalizedSkillId);
         GamePhase phase = GameStateManager.getInstance().getCurrentPhase();
         boolean commanderAllowed = commander != null && VoteManager.getInstance().isCommander(commander.getUUID());
         boolean roleAllowed = canPlayerUseSkill(commander, definition);
-        boolean phaseAllowed = phase == GamePhase.BATTLE || phase == GamePhase.DEPLOYING;
-        int cooldownSeconds = commander == null ? 0
-            : getRemainingCooldownSeconds(commander.getUUID(), normalizedSkillId);
+        boolean phaseAllowed = phase == GamePhase.BATTLE;
+        int cooldownSeconds = commander == null ? 0 : getRemainingCooldownSeconds(commander.getUUID(), normalizedSkillId);
         boolean onCooldown = cooldownSeconds > 0;
         boolean registered = definition != null;
         boolean canUse = registered && roleAllowed && phaseAllowed && !onCooldown;
@@ -597,46 +438,33 @@ public class CommanderSkillManager {
         return new SkillStatus(
             normalizedSkillId,
             definition != null ? definition.displayName() : normalizedSkillId,
-            registered,
-            commanderAllowed,
-            phaseAllowed,
-            onCooldown,
-            cooldownSeconds,
-            definition != null && definition.isTargetMapTrigger(),
-            canUse,
-            phase.name()
-        );
+            registered, commanderAllowed, phaseAllowed, onCooldown, cooldownSeconds,
+            definition != null && definition.isTargetMapTrigger(), canUse, phase.name());
     }
 
     public List<SkillView> getSkillViews() {
-        Map<String, SkillView> views = new HashMap<>();
-        for (KubeCommanderSkillDefinition definition : EspetroCommanderSkills.getDefinitions()) {
-            views.put(definition.id(), toSkillView(definition));
-        }
-
-        return views.values().stream()
-            .sorted((a, b) -> a.id().compareTo(b.id()))
+        return CommanderSkillRegistry.getDefinitions().stream()
+            .map(CommanderSkillManager::toSkillView)
             .toList();
     }
 
-    /** 仅返回该玩家 usableBy 允许的技能（供 S2C 同步 / 轮盘展示）。 */
+    /** 仅返回该玩家角色允许使用的技能列表。 */
     public List<SkillView> getSkillViewsFor(ServerPlayer player) {
         if (player == null) {
             return List.of();
         }
         List<SkillView> views = new ArrayList<>();
-        for (KubeCommanderSkillDefinition definition : EspetroCommanderSkills.getDefinitions()) {
+        for (CommanderSkillDefinition definition : CommanderSkillRegistry.getDefinitions()) {
             if (canPlayerUseSkill(player, definition)) {
                 views.add(toSkillView(definition));
             }
         }
-        views.sort((a, b) -> a.id().compareTo(b.id()));
         return views;
     }
 
-    private static SkillView toSkillView(KubeCommanderSkillDefinition definition) {
+    private static SkillView toSkillView(CommanderSkillDefinition definition) {
         String stats = definition.stats().isBlank()
-            ? "\u00a78KubeJS | 冷却: " + definition.cooldownSeconds() + "秒"
+            ? "§8冷却: " + definition.cooldownSeconds() + "秒"
             : definition.stats();
         return new SkillView(definition.id(), definition.displayName(),
             definition.description(), stats, definition.icon());
@@ -645,8 +473,7 @@ public class CommanderSkillManager {
     public ArtillerySupportRequest getLatestArtillerySupportRequest() {
         synchronized (artillerySupportRequests) {
             return artillerySupportRequests.isEmpty()
-                ? null
-                : artillerySupportRequests.get(artillerySupportRequests.size() - 1);
+                ? null : artillerySupportRequests.get(artillerySupportRequests.size() - 1);
         }
     }
 
@@ -694,8 +521,7 @@ public class CommanderSkillManager {
 
     private long getServerTick() {
         MinecraftServer server = Espetro.getServer();
-        if (server == null) return 0;
-        return server.getTickCount();
+        return server == null ? 0L : server.getTickCount();
     }
 
     public void onServerTick() {
@@ -707,5 +533,6 @@ public class CommanderSkillManager {
         synchronized (artillerySupportRequests) {
             artillerySupportRequests.clear();
         }
+        ArtilleryStrikeScheduler.clearAll();
     }
 }

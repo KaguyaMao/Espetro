@@ -6,8 +6,7 @@ import com.atsuishio.superbwarfare.data.gun.GunData;
 import com.atsuishio.superbwarfare.data.gun.GunProp;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.SeatInfo;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
-import com.redabysslucia.dragonrise_reforge.config.SupplyStationConfig;
-import com.redabysslucia.dragonrise_reforge.config.SupplyStationDataLoader;
+import org.espetro.compat.DragonRiseSupplyBridge;
 import net.minecraft.commands.arguments.item.ItemParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -2178,16 +2177,7 @@ public class VehicleManager {
         ResourceLocation typeKey = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
         if (typeKey == null) return;
 
-        SupplyStationConfig config;
-        try {
-            config = SupplyStationDataLoader.getConfig();
-        } catch (Throwable t) {
-            // 未装载具数据包（dragonrise_reforge）时静默跳过
-            return;
-        }
-        if (config == null) return;
-
-        SupplyStationConfig.ResupplyRule rule = config.getRuleForVehicle(typeKey.toString());
+        DragonRiseSupplyBridge.VehicleRuleView rule = DragonRiseSupplyBridge.findRule(typeKey.toString());
         if (rule == null) return;
 
         // 遍历该载具武器实际用到的弹药（与补给站一致：座位→武器→弹药消费者），
@@ -2196,27 +2186,27 @@ public class VehicleManager {
         for (Map.Entry<String, Integer> entry : ammoMagazines.entrySet()) {
             String ammoKey = entry.getKey();
             int magazine = entry.getValue();
-            SupplyStationConfig.AmmoTypeRule ammoRule = config.getAmmoRule(rule, ammoKey);
+            DragonRiseSupplyBridge.AmmoRuleView ammoRule = rule.resolveAmmoRule(ammoKey);
             if (ammoRule == null) continue;
 
-            String itemId = ammoRule.customItem != null && !ammoRule.customItem.isBlank()
-                ? ammoRule.customItem : ammoKey;
+            String itemId = ammoRule.customItem() != null && !ammoRule.customItem().isBlank()
+                ? ammoRule.customItem() : ammoKey;
             int count;
-            if ("PACKAGE".equalsIgnoreCase(ammoRule.mode)) {
-                count = Math.max(1, ammoRule.customItemCount);
-            } else if ("MAGAZINE".equalsIgnoreCase(ammoRule.mode) && magazine > 0) {
+            if ("PACKAGE".equalsIgnoreCase(ammoRule.mode())) {
+                count = Math.max(1, ammoRule.customItemCount());
+            } else if ("MAGAZINE".equalsIgnoreCase(ammoRule.mode()) && magazine > 0) {
                 count = magazine;   // 补满一匣（本包弹药 loadAmount = 1，故发数即物品数）
             } else {
-                int rounds = ammoRule.fixedAmount > 0 ? ammoRule.fixedAmount
-                    : (rule.fixedAmount > 0 ? rule.fixedAmount : 100);
+                int rounds = ammoRule.fixedAmount() > 0 ? ammoRule.fixedAmount()
+                    : (rule.defaultFixedAmount() > 0 ? rule.defaultFixedAmount() : 100);
                 count = Math.max(1, rounds);
             }
             giveVehicleItem(entity, itemId, count);
         }
 
-        String bonus = config.getEffectiveBonusItem(rule);
+        String bonus = rule.bonusItem();
         if (bonus != null && !bonus.isBlank()) {
-            giveVehicleItem(entity, bonus, Math.max(1, config.getEffectiveBonusItemCount(rule)));
+            giveVehicleItem(entity, bonus, Math.max(1, rule.bonusItemCount()));
         }
     }
 

@@ -1,10 +1,14 @@
 package org.espetro.client.gui;
 
+import org.espetro.core.EsRadialBridge;
 import org.espetro.team.GamePhase;
+import org.esradial.es.client.state.ClientBattlefieldView;
+import org.esradial.es.model.ObjectiveModeKey;
+import org.esradial.es.model.TeamSide;
 
 /**
  * 客户端游戏状态
- * 保存从服务端同步的游戏阶段和玩家信息
+ * 保存从服务端同步的游戏阶段和玩家信息，并同步写入 {@link ClientBattlefieldView} 共享单一数据源。
  */
 public class ClientGameState {
 
@@ -21,8 +25,20 @@ public class ClientGameState {
     // 本局目标模式；地图激活前为空。
     private static String objectiveMode = null;
 
+    public static void reset() {
+        currentPhase = GamePhase.LOBBY;
+        playerFactionId = null;
+        playerTeam = null;
+        battleTimerAnchorSeconds = -1;
+        battleTimerAnchorMs = 0L;
+        currentMapFolder = null;
+        objectiveMode = null;
+        ClientBattlefieldView.reset();
+    }
+
     public static void setCurrentPhase(GamePhase phase) {
-        currentPhase = phase;
+        currentPhase = phase == null ? GamePhase.LOBBY : phase;
+        ClientBattlefieldView.setPhase(EsRadialBridge.toPhaseKey(currentPhase));
     }
 
     public static GamePhase getCurrentPhase() {
@@ -39,6 +55,7 @@ public class ClientGameState {
 
     public static void setObjectiveMode(String mode) {
         String next = mode == null || mode.isBlank() ? null : mode.trim();
+        ClientBattlefieldView.setObjectiveMode(ObjectiveModeKey.parseOrDefault(next, ObjectiveModeKey.AAS));
         if (java.util.Objects.equals(objectiveMode, next)) {
             return;
         }
@@ -60,6 +77,7 @@ public class ClientGameState {
 
     public static void setPlayerTeam(String team) {
         playerTeam = team;
+        ClientBattlefieldView.setLocalTeam(TeamSide.parseNullable(team));
         // 事件驱动：阵营变化时刷新兵力 HUD 缓存（不查服、不扫记分板）
         TroopCountOverlay.onTeamChanged(team);
     }

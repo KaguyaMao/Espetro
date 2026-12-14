@@ -28,7 +28,7 @@ import java.util.UUID;
  */
 public class NetworkManager {
 
-    public static final String PROTOCOL_VERSION = "1.43";
+    public static final String PROTOCOL_VERSION = "2.0";
 
     /** 投票卡片载具行只记一次日志，避免每次下发刷屏。 */
     private static final java.util.Set<String> VEHICLE_LINE_LOGGED =
@@ -94,372 +94,129 @@ public class NetworkManager {
     private record QueuedDeployScreen(int deployTimeRemaining, boolean playEntryAudio) {
     }
 
+    private static <MSG> void registerC2S(
+            Class<MSG> messageType,
+            java.util.function.BiConsumer<MSG, net.minecraft.network.FriendlyByteBuf> encoder,
+            java.util.function.Function<net.minecraft.network.FriendlyByteBuf, MSG> decoder,
+            java.util.function.BiConsumer<MSG, java.util.function.Supplier<net.minecraftforge.network.NetworkEvent.Context>> handler) {
+        NET.registerMessage(nextId(), messageType, encoder, decoder, handler,
+            java.util.Optional.of(NetworkDirection.PLAY_TO_SERVER));
+    }
+
+    private static <MSG> void registerS2C(
+            Class<MSG> messageType,
+            java.util.function.BiConsumer<MSG, net.minecraft.network.FriendlyByteBuf> encoder,
+            java.util.function.Function<net.minecraft.network.FriendlyByteBuf, MSG> decoder,
+            java.util.function.BiConsumer<MSG, java.util.function.Supplier<net.minecraftforge.network.NetworkEvent.Context>> handler) {
+        NET.registerMessage(nextId(), messageType, encoder, decoder, handler,
+            java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+    }
+
+    /** 仅限显式承载“客户端请求 + 服务端回包”双态语义的少量既有包使用；其 handle 内部已严格按发送端分支隔离。 */
+    private static <MSG> void registerBidirectional(
+            Class<MSG> messageType,
+            java.util.function.BiConsumer<MSG, net.minecraft.network.FriendlyByteBuf> encoder,
+            java.util.function.Function<net.minecraft.network.FriendlyByteBuf, MSG> decoder,
+            java.util.function.BiConsumer<MSG, java.util.function.Supplier<net.minecraftforge.network.NetworkEvent.Context>> handler) {
+        NET.registerMessage(nextId(), messageType, encoder, decoder, handler);
+    }
+
     public static void registerNetwork() {
-        // 阵营选择包
-        NET.registerMessage(
-            nextId(),
-            TeamSelectPacket.class,
-            TeamSelectPacket::write,
-            TeamSelectPacket::read,
-            TeamSelectPacket::handle
-        );
+        // ===== 核心流程与阵营/编制/职业 =====
+        registerC2S(TeamSelectPacket.class, TeamSelectPacket::write, TeamSelectPacket::read, TeamSelectPacket::handle);
+        registerC2S(SpectateRequestPacket.class, SpectateRequestPacket::write, SpectateRequestPacket::read, SpectateRequestPacket::handle);
+        registerC2S(ClassSelectPacket.class, ClassSelectPacket::write, ClassSelectPacket::read, ClassSelectPacket::handle);
+        registerBidirectional(ClassCountSyncPacket.class, ClassCountSyncPacket::write, ClassCountSyncPacket::read, ClassCountSyncPacket::handle);
+        registerS2C(WaitingStatusPacket.class, WaitingStatusPacket::write, WaitingStatusPacket::read, WaitingStatusPacket::handle);
+        registerS2C(CommanderVotePacket.class, CommanderVotePacket::write, CommanderVotePacket::read, CommanderVotePacket::handle);
+        registerS2C(VoteDataPacket.class, VoteDataPacket::write, VoteDataPacket::read, VoteDataPacket::handle);
+        registerC2S(CastVotePacket.class, CastVotePacket::write, CastVotePacket::read, CastVotePacket::handle);
+        registerS2C(GamePhaseSyncPacket.class, GamePhaseSyncPacket::write, GamePhaseSyncPacket::read, GamePhaseSyncPacket::handle);
+        registerS2C(TroopCountSyncPacket.class, TroopCountSyncPacket::write, TroopCountSyncPacket::read, TroopCountSyncPacket::handle);
+        registerS2C(OpenFactionScreenPacket.class, OpenFactionScreenPacket::write, OpenFactionScreenPacket::read, OpenFactionScreenPacket::handle);
+        registerS2C(ClassSelectScreenPacket.class, ClassSelectScreenPacket::write, ClassSelectScreenPacket::read, ClassSelectScreenPacket::handle);
+        registerS2C(FactionRevealPacket.class, FactionRevealPacket::write, FactionRevealPacket::read, FactionRevealPacket::handle);
+        registerS2C(TeamAssignPacket.class, TeamAssignPacket::write, TeamAssignPacket::read, TeamAssignPacket::handle);
+        registerS2C(MapRevealPacket.class, MapRevealPacket::write, MapRevealPacket::read, MapRevealPacket::handle);
+        registerS2C(OpenClassSelectionPacket.class, OpenClassSelectionPacket::write, OpenClassSelectionPacket::read, OpenClassSelectionPacket::handle);
+        registerC2S(RequestClassSelectionPacket.class, RequestClassSelectionPacket::write, RequestClassSelectionPacket::read, RequestClassSelectionPacket::handle);
+        registerC2S(EntityResyncRequestPacket.class, EntityResyncRequestPacket::write, EntityResyncRequestPacket::read, EntityResyncRequestPacket::handle);
+        registerC2S(RequestGameStatePacket.class, RequestGameStatePacket::write, RequestGameStatePacket::read, RequestGameStatePacket::handle);
+        registerS2C(GameStateResponsePacket.class, GameStateResponsePacket::write, GameStateResponsePacket::read, GameStateResponsePacket::handle);
+        registerS2C(VehicleDeployScreenPacket.class, VehicleDeployScreenPacket::write, VehicleDeployScreenPacket::read, VehicleDeployScreenPacket::handle);
+        registerC2S(RequestVehicleInfoPacket.class, RequestVehicleInfoPacket::write, RequestVehicleInfoPacket::read, RequestVehicleInfoPacket::handle);
+        registerC2S(RedeployRequestPacket.class, RedeployRequestPacket::write, RedeployRequestPacket::read, RedeployRequestPacket::handle);
+        registerS2C(DeployPointSelectPacket.class, DeployPointSelectPacket::write, DeployPointSelectPacket::read, DeployPointSelectPacket::handle);
+        registerS2C(UnifiedDeployScreenPacket.class, UnifiedDeployScreenPacket::write, UnifiedDeployScreenPacket::read, UnifiedDeployScreenPacket::handle);
+        registerC2S(SquadActionPacket.class, SquadActionPacket::write, SquadActionPacket::read, SquadActionPacket::handle);
+        registerS2C(SquadSyncPacket.class, SquadSyncPacket::write, SquadSyncPacket::read, SquadSyncPacket::handle);
+        registerC2S(CommanderSkillPacket.class, CommanderSkillPacket::write, CommanderSkillPacket::read, CommanderSkillPacket::handle);
+        registerS2C(CommanderSkillSyncPacket.class, CommanderSkillSyncPacket::write, CommanderSkillSyncPacket::read, CommanderSkillSyncPacket::handle);
+        registerC2S(RadialActionPacket.class, RadialActionPacket::write, RadialActionPacket::read, RadialActionPacket::handle);
 
-        // 观战请求包（中途加入面板"进入观战"）
-        NET.registerMessage(
-            nextId(),
-            SpectateRequestPacket.class,
-            SpectateRequestPacket::write,
-            SpectateRequestPacket::read,
-            SpectateRequestPacket::handle
-        );
+        // ===== 多维度战场与治理/统计/教程 =====
+        registerS2C(MapVoteStatePacket.class, MapVoteStatePacket::write, MapVoteStatePacket::read, MapVoteStatePacket::handle);
+        registerC2S(MapVoteCastPacket.class, MapVoteCastPacket::write, MapVoteCastPacket::read, MapVoteCastPacket::handle);
+        registerS2C(OpenMapVoteScreenPacket.class, OpenMapVoteScreenPacket::write, OpenMapVoteScreenPacket::read, OpenMapVoteScreenPacket::handle);
+        registerS2C(TeamSelectStatePacket.class, TeamSelectStatePacket::write, TeamSelectStatePacket::read, TeamSelectStatePacket::handle);
+        registerS2C(MatchStatsSyncPacket.class, MatchStatsSyncPacket::write, MatchStatsSyncPacket::read, MatchStatsSyncPacket::handle);
+        registerC2S(MatchStatsActionPacket.class, MatchStatsActionPacket::write, MatchStatsActionPacket::read, MatchStatsActionPacket::handle);
+        registerS2C(GovernanceStatePacket.class, GovernanceStatePacket::write, GovernanceStatePacket::read, GovernanceStatePacket::handle);
+        registerC2S(GovernanceActionPacket.class, GovernanceActionPacket::write, GovernanceActionPacket::read, GovernanceActionPacket::handle);
+        registerC2S(SquadCreateWithCategoryPacket.class, SquadCreateWithCategoryPacket::write, SquadCreateWithCategoryPacket::read, SquadCreateWithCategoryPacket::handle);
+        registerS2C(OpenHubScreenPacket.class, OpenHubScreenPacket::write, OpenHubScreenPacket::read, OpenHubScreenPacket::handle);
+        registerS2C(RoundEndPacket.class, RoundEndPacket::write, RoundEndPacket::read, RoundEndPacket::handle);
+        registerS2C(TutorialSyncPacket.class, TutorialSyncPacket::write, TutorialSyncPacket::read, TutorialSyncPacket::handle);
+        registerC2S(TutorialActionPacket.class, TutorialActionPacket::write, TutorialActionPacket::read, TutorialActionPacket::handle);
+        registerS2C(ClassSelectTimerPacket.class, ClassSelectTimerPacket::write, ClassSelectTimerPacket::read, ClassSelectTimerPacket::handle);
+        registerS2C(EquipZoneSyncPacket.class, EquipZoneSyncPacket::write, EquipZoneSyncPacket::read, EquipZoneSyncPacket::handle);
+        registerBidirectional(RadioRadialPacket.class, RadioRadialPacket::write, RadioRadialPacket::read, RadioRadialPacket::handle);
+        registerS2C(BattleTimerPacket.class, BattleTimerPacket::write, BattleTimerPacket::read, BattleTimerPacket::handle);
 
-        // 职业选择包（包含结果）
-        NET.registerMessage(
-            nextId(),
-            ClassSelectPacket.class,
-            ClassSelectPacket::write,
-            ClassSelectPacket::read,
-            ClassSelectPacket::handle
-        );
+        // ===== 主城组队、补给与工事 =====
+        registerC2S(PartyActionPacket.class, PartyActionPacket::write, PartyActionPacket::read, PartyActionPacket::handle);
+        registerS2C(PartyListPacket.class, PartyListPacket::write, PartyListPacket::read, PartyListPacket::handle);
+        registerC2S(VehicleSupplyActionPacket.class, VehicleSupplyActionPacket::write, VehicleSupplyActionPacket::read, VehicleSupplyActionPacket::handle);
+        registerBidirectional(VehicleSupplySyncPacket.class, VehicleSupplySyncPacket::write, VehicleSupplySyncPacket::read, VehicleSupplySyncPacket::handle);
+        registerS2C(FobSupplySyncPacket.class, FobSupplySyncPacket::write, FobSupplySyncPacket::read, FobSupplySyncPacket::handle);
+        registerS2C(OutpostSupplySyncPacket.class, OutpostSupplySyncPacket::write, OutpostSupplySyncPacket::read, OutpostSupplySyncPacket::handle);
+        registerC2S(BuildFortificationPacket.class, BuildFortificationPacket::write, BuildFortificationPacket::read, BuildFortificationPacket::handle);
+        registerBidirectional(FortificationCatalogPacket.class, FortificationCatalogPacket::write, FortificationCatalogPacket::read, FortificationCatalogPacket::handle);
+        registerS2C(FortificationPreviewPacket.class, FortificationPreviewPacket::write, FortificationPreviewPacket::read, FortificationPreviewPacket::handle);
+        registerC2S(FortificationPlacementPacket.class, FortificationPlacementPacket::write, FortificationPlacementPacket::read, FortificationPlacementPacket::handle);
+        registerC2S(FortificationWorkPacket.class, FortificationWorkPacket::write, FortificationWorkPacket::read, FortificationWorkPacket::handle);
+        registerS2C(FortificationProgressPacket.class, FortificationProgressPacket::write, FortificationProgressPacket::read, FortificationProgressPacket::handle);
+        registerS2C(FortificationWandPacket.class, FortificationWandPacket::write, FortificationWandPacket::read, FortificationWandPacket::handle);
+        registerS2C(AudioCuePacket.class, AudioCuePacket::write, AudioCuePacket::read, AudioCuePacket::handle);
+        registerS2C(TaczGunPackSyncChunkPacket.class, TaczGunPackSyncChunkPacket::write, TaczGunPackSyncChunkPacket::read, TaczGunPackSyncChunkPacket::handle);
+        registerS2C(DeployPointSyncPacket.class, DeployPointSyncPacket::write, DeployPointSyncPacket::read, DeployPointSyncPacket::handle);
 
-        // 职业人数请求/同步包
-        NET.registerMessage(
-            nextId(),
-            ClassCountSyncPacket.class,
-            ClassCountSyncPacket::write,
-            ClassCountSyncPacket::read,
-            ClassCountSyncPacket::handle
-        );
-
-        // 等待状态消息包
-        NET.registerMessage(
-            nextId(),
-            WaitingStatusPacket.class,
-            WaitingStatusPacket::write,
-            WaitingStatusPacket::read,
-            WaitingStatusPacket::handle
-        );
-
-        // 指挥官投票包
-        NET.registerMessage(
-            nextId(),
-            CommanderVotePacket.class,
-            CommanderVotePacket::write,
-            CommanderVotePacket::read,
-            CommanderVotePacket::handle
-        );
-
-        // 投票数据同步包
-        NET.registerMessage(
-            nextId(),
-            VoteDataPacket.class,
-            VoteDataPacket::write,
-            VoteDataPacket::read,
-            VoteDataPacket::handle
-        );
-
-        // 投票操作包
-        NET.registerMessage(
-            nextId(),
-            CastVotePacket.class,
-            CastVotePacket::write,
-            CastVotePacket::read,
-            CastVotePacket::handle
-        );
-
-        // 游戏阶段同步包
-        NET.registerMessage(
-            nextId(),
-            GamePhaseSyncPacket.class,
-            GamePhaseSyncPacket::write,
-            GamePhaseSyncPacket::read,
-            GamePhaseSyncPacket::handle
-        );
-
-        // 兵力统计同步包
-        NET.registerMessage(
-            nextId(),
-            TroopCountSyncPacket.class,
-            TroopCountSyncPacket::write,
-            TroopCountSyncPacket::read,
-            TroopCountSyncPacket::handle
-        );
-
-        // 强制打开攻防方选择界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            OpenFactionScreenPacket.class,
-            OpenFactionScreenPacket::write,
-            OpenFactionScreenPacket::read,
-            OpenFactionScreenPacket::handle
-        );
-
-        // 编制选择界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            ClassSelectScreenPacket.class,
-            ClassSelectScreenPacket::write,
-            ClassSelectScreenPacket::read,
-            ClassSelectScreenPacket::handle
-        );
-
-        // 双方编制揭示界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            FactionRevealPacket.class,
-            FactionRevealPacket::write,
-            FactionRevealPacket::read,
-            FactionRevealPacket::handle
-        );
-
-        // 队伍分配提示页包（S→C）
-        NET.registerMessage(
-            nextId(),
-            TeamAssignPacket.class,
-            TeamAssignPacket::write,
-            TeamAssignPacket::read,
-            TeamAssignPacket::handle
-        );
-
-        // 地图揭晓页包（S→C）
-        NET.registerMessage(
-            nextId(),
-            MapRevealPacket.class,
-            MapRevealPacket::write,
-            MapRevealPacket::read,
-            MapRevealPacket::handle
-        );
-
-        // 职业选择界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            OpenClassSelectionPacket.class,
-            OpenClassSelectionPacket::write,
-            OpenClassSelectionPacket::read,
-            OpenClassSelectionPacket::handle
-        );
-
-        // 请求职业选择界面包（C→S）：客户端请求 → 服务端回传完整数据
-        NET.registerMessage(
-            nextId(),
-            RequestClassSelectionPacket.class,
-            RequestClassSelectionPacket::write,
-            RequestClassSelectionPacket::read,
-            RequestClassSelectionPacket::handle
-        );
-
-        // 客户端补加实体后请求重同步位置/数据（方案 A：修复开局载具错位）
-        NET.registerMessage(
-            nextId(),
-            EntityResyncRequestPacket.class,
-            EntityResyncRequestPacket::write,
-            EntityResyncRequestPacket::read,
-            EntityResyncRequestPacket::handle
-        );
-
-        // 请求游戏状态包（C→S）
-        NET.registerMessage(
-            nextId(),
-            RequestGameStatePacket.class,
-            RequestGameStatePacket::write,
-            RequestGameStatePacket::read,
-            RequestGameStatePacket::handle
-        );
-
-        // 游戏状态响应包（S→C）
-        NET.registerMessage(
-            nextId(),
-            GameStateResponsePacket.class,
-            GameStateResponsePacket::write,
-            GameStateResponsePacket::read,
-            GameStateResponsePacket::handle
-        );
-
-        // 载具部署界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            VehicleDeployScreenPacket.class,
-            VehicleDeployScreenPacket::write,
-            VehicleDeployScreenPacket::read,
-            VehicleDeployScreenPacket::handle
-        );
-
-        // 载具信息请求包（C→S）
-        NET.registerMessage(
-            nextId(),
-            RequestVehicleInfoPacket.class,
-            RequestVehicleInfoPacket::write,
-            RequestVehicleInfoPacket::read,
-            RequestVehicleInfoPacket::handle
-        );
-
-        // 主动重新部署请求包（C→S）：立刻阵亡，对战阶段扣兵力、部署阶段不扣
-        NET.registerMessage(
-            nextId(),
-            RedeployRequestPacket.class,
-            RedeployRequestPacket::write,
-            RedeployRequestPacket::read,
-            RedeployRequestPacket::handle
-        );
-
-        // 复活点选择界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            DeployPointSelectPacket.class,
-            DeployPointSelectPacket::write,
-            DeployPointSelectPacket::read,
-            DeployPointSelectPacket::handle
-        );
-
-        // 统一部署主界面包（S→C）
-        NET.registerMessage(
-            nextId(),
-            UnifiedDeployScreenPacket.class,
-            UnifiedDeployScreenPacket::write,
-            UnifiedDeployScreenPacket::read,
-            UnifiedDeployScreenPacket::handle
-        );
-
-        // 班组小队操作包（C→S）
-        NET.registerMessage(
-            nextId(),
-            SquadActionPacket.class,
-            SquadActionPacket::write,
-            SquadActionPacket::read,
-            SquadActionPacket::handle
-        );
-
-        // 班组小队同步包（S→C）
-        NET.registerMessage(
-            nextId(),
-            SquadSyncPacket.class,
-            SquadSyncPacket::write,
-            SquadSyncPacket::read,
-            SquadSyncPacket::handle
-        );
-
-        // 指挥官技能请求包（C→S）
-        NET.registerMessage(
-            nextId(),
-            CommanderSkillPacket.class,
-            CommanderSkillPacket::write,
-            CommanderSkillPacket::read,
-            CommanderSkillPacket::handle
-        );
-
-        // 指挥官技能同步包（S→C）
-        NET.registerMessage(
-            nextId(),
-            CommanderSkillSyncPacket.class,
-            CommanderSkillSyncPacket::write,
-            CommanderSkillSyncPacket::read,
-            CommanderSkillSyncPacket::handle
-        );
-
-        NET.registerMessage(
-            nextId(),
-            RadialActionPacket.class,
-            RadialActionPacket::write,
-            RadialActionPacket::read,
-            RadialActionPacket::handle
-        );
-
-        // ===== multi-dimension battlefield packets (protocol 1.11) =====
-        NET.registerMessage(nextId(), MapVoteStatePacket.class, MapVoteStatePacket::write, MapVoteStatePacket::read, MapVoteStatePacket::handle);
-        NET.registerMessage(nextId(), MapVoteCastPacket.class, MapVoteCastPacket::write, MapVoteCastPacket::read, MapVoteCastPacket::handle);
-        NET.registerMessage(nextId(), OpenMapVoteScreenPacket.class, OpenMapVoteScreenPacket::write, OpenMapVoteScreenPacket::read, OpenMapVoteScreenPacket::handle);
-        NET.registerMessage(nextId(), TeamSelectStatePacket.class, TeamSelectStatePacket::write, TeamSelectStatePacket::read, TeamSelectStatePacket::handle);
-        NET.registerMessage(nextId(), MatchStatsSyncPacket.class, MatchStatsSyncPacket::write, MatchStatsSyncPacket::read, MatchStatsSyncPacket::handle);
-        NET.registerMessage(nextId(), MatchStatsActionPacket.class, MatchStatsActionPacket::write, MatchStatsActionPacket::read, MatchStatsActionPacket::handle);
-        NET.registerMessage(nextId(), GovernanceStatePacket.class, GovernanceStatePacket::write, GovernanceStatePacket::read, GovernanceStatePacket::handle);
-        NET.registerMessage(nextId(), GovernanceActionPacket.class, GovernanceActionPacket::write, GovernanceActionPacket::read, GovernanceActionPacket::handle);
-        NET.registerMessage(nextId(), SquadCreateWithCategoryPacket.class, SquadCreateWithCategoryPacket::write, SquadCreateWithCategoryPacket::read, SquadCreateWithCategoryPacket::handle);
-        NET.registerMessage(nextId(), OpenHubScreenPacket.class, OpenHubScreenPacket::write, OpenHubScreenPacket::read, OpenHubScreenPacket::handle);
-        NET.registerMessage(nextId(), RoundEndPacket.class, RoundEndPacket::write, RoundEndPacket::read, RoundEndPacket::handle);
-        // 新手教程（此前仅有 send API，未 register → 点击教程直接 Invalid message 崩溃）
-        NET.registerMessage(nextId(), TutorialSyncPacket.class, TutorialSyncPacket::write, TutorialSyncPacket::read, TutorialSyncPacket::handle);
-        NET.registerMessage(nextId(), TutorialActionPacket.class, TutorialActionPacket::write, TutorialActionPacket::read, TutorialActionPacket::handle);
-        // 编制选择倒计时轻量包（避免每秒全量 ClassSelectScreenPacket）
-        NET.registerMessage(nextId(), ClassSelectTimerPacket.class, ClassSelectTimerPacket::write, ClassSelectTimerPacket::read, ClassSelectTimerPacket::handle);
-        NET.registerMessage(nextId(), EquipZoneSyncPacket.class, EquipZoneSyncPacket::write, EquipZoneSyncPacket::read, EquipZoneSyncPacket::handle);
-        NET.registerMessage(nextId(), RadioRadialPacket.class,
-            RadioRadialPacket::write, RadioRadialPacket::read, RadioRadialPacket::handle);
-        // 战局倒计时包
-        NET.registerMessage(nextId(), BattleTimerPacket.class,
-            BattleTimerPacket::write, BattleTimerPacket::read, BattleTimerPacket::handle);
-        // 组队匹配
-        NET.registerMessage(nextId(), PartyActionPacket.class,
-            PartyActionPacket::write, PartyActionPacket::read, PartyActionPacket::handle);
-        NET.registerMessage(nextId(), PartyListPacket.class,
-            PartyListPacket::write, PartyListPacket::read, PartyListPacket::handle);
-        NET.registerMessage(nextId(), VehicleSupplyActionPacket.class,
-            VehicleSupplyActionPacket::write, VehicleSupplyActionPacket::read, VehicleSupplyActionPacket::handle);
-        NET.registerMessage(nextId(), VehicleSupplySyncPacket.class,
-            VehicleSupplySyncPacket::write, VehicleSupplySyncPacket::read, VehicleSupplySyncPacket::handle);
-        NET.registerMessage(nextId(), FobSupplySyncPacket.class,
-            FobSupplySyncPacket::write, FobSupplySyncPacket::read, FobSupplySyncPacket::handle);
-        NET.registerMessage(nextId(), OutpostSupplySyncPacket.class,
-            OutpostSupplySyncPacket::write, OutpostSupplySyncPacket::read, OutpostSupplySyncPacket::handle);
-        NET.registerMessage(nextId(), BuildFortificationPacket.class,
-            BuildFortificationPacket::write, BuildFortificationPacket::read, BuildFortificationPacket::handle);
-        NET.registerMessage(nextId(), FortificationCatalogPacket.class,
-            FortificationCatalogPacket::write, FortificationCatalogPacket::read,
-            FortificationCatalogPacket::handle);
-        NET.registerMessage(nextId(), FortificationPreviewPacket.class,
-            FortificationPreviewPacket::write, FortificationPreviewPacket::read,
-            FortificationPreviewPacket::handle);
-        NET.registerMessage(nextId(), FortificationPlacementPacket.class,
-            FortificationPlacementPacket::write, FortificationPlacementPacket::read,
-            FortificationPlacementPacket::handle);
-        NET.registerMessage(nextId(), FortificationWorkPacket.class,
-            FortificationWorkPacket::write, FortificationWorkPacket::read,
-            FortificationWorkPacket::handle);
-        NET.registerMessage(nextId(), FortificationProgressPacket.class,
-            FortificationProgressPacket::write, FortificationProgressPacket::read,
-            FortificationProgressPacket::handle);
-        NET.registerMessage(nextId(), FortificationWandPacket.class,
-            FortificationWandPacket::write, FortificationWandPacket::read,
-            FortificationWandPacket::handle);
-        NET.registerMessage(nextId(), AudioCuePacket.class,
-            AudioCuePacket::write, AudioCuePacket::read, AudioCuePacket::handle);
-        NET.registerMessage(nextId(), TaczGunPackSyncChunkPacket.class,
-            TaczGunPackSyncChunkPacket::write, TaczGunPackSyncChunkPacket::read,
-            TaczGunPackSyncChunkPacket::handle);
-        NET.registerMessage(nextId(), DeployPointSyncPacket.class,
-            DeployPointSyncPacket::write, DeployPointSyncPacket::read,
-            DeployPointSyncPacket::handle);
-
-        NET.messageBuilder(RequestResupplyCatalogPacket.class, nextId(),
-                NetworkDirection.PLAY_TO_SERVER)
+        // ===== 弹药箱补给与载具交互（主线程消息构建器） =====
+        NET.messageBuilder(RequestResupplyCatalogPacket.class, nextId(), NetworkDirection.PLAY_TO_SERVER)
             .encoder(RequestResupplyCatalogPacket::write)
             .decoder(RequestResupplyCatalogPacket::read)
             .consumerMainThread(RequestResupplyCatalogPacket::handle)
             .add();
-        NET.messageBuilder(ResupplyCatalogPacket.class, nextId(),
-                NetworkDirection.PLAY_TO_CLIENT)
+        NET.messageBuilder(ResupplyCatalogPacket.class, nextId(), NetworkDirection.PLAY_TO_CLIENT)
             .encoder(ResupplyCatalogPacket::write)
             .decoder(ResupplyCatalogPacket::read)
             .consumerMainThread(ResupplyCatalogPacket::handle)
             .add();
-        NET.messageBuilder(SelectResupplyEntryPacket.class, nextId(),
-                NetworkDirection.PLAY_TO_SERVER)
+        NET.messageBuilder(SelectResupplyEntryPacket.class, nextId(), NetworkDirection.PLAY_TO_SERVER)
             .encoder(SelectResupplyEntryPacket::write)
             .decoder(SelectResupplyEntryPacket::read)
             .consumerMainThread(SelectResupplyEntryPacket::handle)
             .add();
-        NET.messageBuilder(ResupplyEntryDeltaPacket.class, nextId(),
-                NetworkDirection.PLAY_TO_CLIENT)
+        NET.messageBuilder(ResupplyEntryDeltaPacket.class, nextId(), NetworkDirection.PLAY_TO_CLIENT)
             .encoder(ResupplyEntryDeltaPacket::write)
             .decoder(ResupplyEntryDeltaPacket::read)
             .consumerMainThread(ResupplyEntryDeltaPacket::handle)
             .add();
-        NET.messageBuilder(CloseResupplySessionPacket.class, nextId(),
-                NetworkDirection.PLAY_TO_SERVER)
+        NET.messageBuilder(CloseResupplySessionPacket.class, nextId(), NetworkDirection.PLAY_TO_SERVER)
             .encoder(CloseResupplySessionPacket::write)
             .decoder(CloseResupplySessionPacket::read)
             .consumerMainThread(CloseResupplySessionPacket::handle)
             .add();
-
         NET.messageBuilder(MountRequestPacket.class, nextId(), NetworkDirection.PLAY_TO_SERVER)
             .encoder(MountRequestPacket::write)
             .decoder(MountRequestPacket::read)
@@ -480,51 +237,28 @@ public class NetworkManager {
             .decoder(SeatSwitchReadyPacket::read)
             .consumerMainThread(SeatSwitchReadyPacket::handle)
             .add();
-        // 服务端→客户端：碰撞体积显示策略
         NET.messageBuilder(HitboxPolicyPacket.class, nextId(), NetworkDirection.PLAY_TO_CLIENT)
             .encoder(HitboxPolicyPacket::write)
             .decoder(HitboxPolicyPacket::read)
             .consumerMainThread(HitboxPolicyPacket::handle)
             .add();
-        // 服务端→客户端：强制关闭对局内模组界面（设为观察者等移出对局场景）
         NET.messageBuilder(CloseModScreensPacket.class, nextId(), NetworkDirection.PLAY_TO_CLIENT)
             .encoder(CloseModScreensPacket::write)
             .decoder(CloseModScreensPacket::read)
             .consumerMainThread(CloseModScreensPacket::handle)
             .add();
-        // 固定武器：F 键用 FOB 弹药兑换（协议 1.12）
-        NET.registerMessage(nextId(), FixedWeaponExchangePacket.class,
-            FixedWeaponExchangePacket::write, FixedWeaponExchangePacket::read,
-            FixedWeaponExchangePacket::handle);
-        // 固定武器：F 打开兑换轮盘（协议 1.13）
-        NET.registerMessage(nextId(), FixedWeaponOpenPacket.class,
-            FixedWeaponOpenPacket::write, FixedWeaponOpenPacket::read,
-            FixedWeaponOpenPacket::handle);
-        NET.registerMessage(nextId(), FixedWeaponWheelPacket.class,
-            FixedWeaponWheelPacket::write, FixedWeaponWheelPacket::read,
-            FixedWeaponWheelPacket::handle);
-        // 医疗兵身份同步（协议 1.14）：客户端据此绘制倒地队友标识
-        NET.registerMessage(nextId(), MedicFlagPacket.class,
-            MedicFlagPacket::write, MedicFlagPacket::read,
-            MedicFlagPacket::handle);
-        // 编制指定展示页（协议 1.38）：地图已指定某方编制时，跳过投票只展示 N 秒。
-        NET.registerMessage(nextId(), FactionLockRevealPacket.class,
-            FactionLockRevealPacket::write, FactionLockRevealPacket::read,
-            FactionLockRevealPacket::handle);
-        // 己方载具名单（协议 1.39）：客户端准心提示据此判断载具归属。
-        NET.registerMessage(nextId(), FriendlyVehiclesPacket.class,
-            FriendlyVehiclesPacket::write, FriendlyVehiclesPacket::read,
-            FriendlyVehiclesPacket::handle);
-        NET.registerMessage(nextId(), LobbyQueryPacket.class, LobbyQueryPacket::write,
-            LobbyQueryPacket::read, LobbyQueryPacket::handle,
-            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER));
-        NET.registerMessage(nextId(), LobbyQueryPacket.Response.class, LobbyQueryPacket.Response::write,
-            LobbyQueryPacket.Response::read, LobbyQueryPacket.Response::handle,
-            java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
-        // 注册总数与协议版本一起打印：客户端出现 "invalid discriminator byte N" 时，
-        // 这里的 N 必须小于本行打印的数量，否则说明客户端 jar 是旧的。
-        org.espetro.Espetro.LOGGER.info(
-            "Espetro 网络协议 {}: 已注册 {} 个网络包（判别号 0~{}）",
+
+        // ===== 固定武器、医疗兵、编制展示、己方载具与大厅查询 =====
+        registerC2S(FixedWeaponExchangePacket.class, FixedWeaponExchangePacket::write, FixedWeaponExchangePacket::read, FixedWeaponExchangePacket::handle);
+        registerC2S(FixedWeaponOpenPacket.class, FixedWeaponOpenPacket::write, FixedWeaponOpenPacket::read, FixedWeaponOpenPacket::handle);
+        registerS2C(FixedWeaponWheelPacket.class, FixedWeaponWheelPacket::write, FixedWeaponWheelPacket::read, FixedWeaponWheelPacket::handle);
+        registerS2C(MedicFlagPacket.class, MedicFlagPacket::write, MedicFlagPacket::read, MedicFlagPacket::handle);
+        registerS2C(FactionLockRevealPacket.class, FactionLockRevealPacket::write, FactionLockRevealPacket::read, FactionLockRevealPacket::handle);
+        registerS2C(FriendlyVehiclesPacket.class, FriendlyVehiclesPacket::write, FriendlyVehiclesPacket::read, FriendlyVehiclesPacket::handle);
+        registerC2S(LobbyQueryPacket.class, LobbyQueryPacket::write, LobbyQueryPacket::read, LobbyQueryPacket::handle);
+        registerS2C(LobbyQueryPacket.Response.class, LobbyQueryPacket.Response::write, LobbyQueryPacket.Response::read, LobbyQueryPacket.Response::handle);
+
+        Espetro.LOGGER.info("Espetro 网络协议 {}: 已注册 {} 个网络包（判别号 0~{}）",
             PROTOCOL_VERSION, packetId, packetId - 1);
     }
 

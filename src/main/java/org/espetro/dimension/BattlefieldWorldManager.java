@@ -621,6 +621,7 @@ public final class BattlefieldWorldManager {
 
     public void resetAfterServerStop() {
         sessionGeneration.incrementAndGet();
+        busy.set(false);
         clearActivationPreparation();
         availableDimensions.clear();
         state = ImportState.IDLE;

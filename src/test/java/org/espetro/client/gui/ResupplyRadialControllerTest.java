@@ -19,21 +19,27 @@ class ResupplyRadialControllerTest {
     }
 
     @Test
-    void firstPageHasEntriesBackAndNext() {
+    void singlePageContainsAllEntriesAndBackWithoutPagingControls() {
         List<String> ids = ResupplyRadialController.pageSlotIds(8, 0, 40);
         assertEquals("espetro.resupply.entry.0", ids.get(0));
-        assertEquals("espetro.resupply.entry.4", ids.get(4));
+        assertEquals("espetro.resupply.entry.7", ids.get(7));
         assertTrue(ids.contains("espetro.resupply.back"));
-        assertTrue(ids.contains("espetro.resupply.next"));
+        assertFalse(ids.contains("espetro.resupply.next"));
         assertFalse(ids.contains("espetro.resupply.previous"));
     }
 
     @Test
-    void lastPageHasPreviousAndNoNext() {
-        List<String> ids = ResupplyRadialController.pageSlotIds(8, 1, 40);
-        assertTrue(ids.contains("espetro.resupply.entry.5"));
-        assertTrue(ids.contains("espetro.resupply.entry.7"));
-        assertTrue(ids.contains("espetro.resupply.previous"));
-        assertFalse(ids.contains("espetro.resupply.next"));
+    void overflowPageSplitsWithPreviousAndNextNavigation() {
+        List<String> firstPage = ResupplyRadialController.pageSlotIds(520, 0, 40);
+        assertTrue(firstPage.contains("espetro.resupply.entry.0"));
+        assertTrue(firstPage.contains("espetro.resupply.entry.511"));
+        assertTrue(firstPage.contains("espetro.resupply.next"));
+        assertFalse(firstPage.contains("espetro.resupply.previous"));
+
+        List<String> secondPage = ResupplyRadialController.pageSlotIds(520, 1, 40);
+        assertTrue(secondPage.contains("espetro.resupply.entry.512"));
+        assertTrue(secondPage.contains("espetro.resupply.entry.519"));
+        assertTrue(secondPage.contains("espetro.resupply.previous"));
+        assertFalse(secondPage.contains("espetro.resupply.next"));
     }
 }

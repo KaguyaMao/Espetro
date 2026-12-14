@@ -164,6 +164,7 @@ public final class PartyManager {
     }
 
     public boolean leaveParty(UUID playerId) {
+        invitations.remove(playerId);
         UUID partyId = playerPartyMap.remove(playerId);
         if (partyId == null) return false;
         PartyData party = partiesByOwner.get(partyId);
@@ -171,6 +172,15 @@ public final class PartyManager {
         party.members.remove(playerId);
         if (party.members.isEmpty()) {
             partiesByOwner.remove(partyId);
+            invitations.values().removeIf(invite -> invite.party().equals(partyId));
+        } else if (party.ownerId.equals(playerId)) {
+            // 队长退出或掉线时顺位自动移交队长，避免整队权限永久锁死
+            UUID nextOwner = party.members.iterator().next();
+            party.ownerId = nextOwner;
+            var server = Espetro.getServer();
+            var nextPlayer = server == null ? null : server.getPlayerList().getPlayer(nextOwner);
+            party.ownerName = nextPlayer != null ? nextPlayer.getGameProfile().getName() : nextOwner.toString().substring(0, 8);
+            invitations.values().removeIf(invite -> invite.party().equals(partyId));
         }
         broadcastPartyList();
         return true;
@@ -248,6 +258,7 @@ public final class PartyManager {
     public void clearAll() {
         partiesByOwner.clear();
         playerPartyMap.clear();
+        invitations.clear();
         broadcastPartyList();
     }
 
@@ -373,8 +384,8 @@ public final class PartyManager {
 
     public static final class PartyData {
         public final UUID partyId;
-        public final UUID ownerId;
-        public final String ownerName;
+        public UUID ownerId;
+        public String ownerName;
         /** 成员集合（含队长）。 */
         public final Set<UUID> members;
         /** null 或空字符串表示无密码。 */

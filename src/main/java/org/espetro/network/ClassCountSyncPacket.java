@@ -72,36 +72,36 @@ public class ClassCountSyncPacket {
     }
 
     public static ClassCountSyncPacket read(FriendlyByteBuf buf) {
-        String factionId = buf.readUtf();
+        String factionId = buf.readUtf(128);
         boolean isError = buf.readBoolean();
 
         if (isError) {
-            String message = buf.readUtf();
+            String message = buf.readUtf(512);
             return new ClassCountSyncPacket(message, true);
         }
 
-        Map<String, Integer> counts = new HashMap<>();
-        int size = buf.readInt();
+        int size = org.esradial.es.net.CodecBounds.requireCount(buf.readInt(), 256, "classCounts");
+        Map<String, Integer> counts = new HashMap<>(Math.min(size, 64));
         for (int i = 0; i < size; i++) {
-            String classId = buf.readUtf();
+            String classId = buf.readUtf(128);
             int count = buf.readInt();
             counts.put(classId, count);
         }
 
-        Map<String, Integer> squadCounts = new HashMap<>();
-        int squadSize = buf.readInt();
+        int squadSize = org.esradial.es.net.CodecBounds.requireCount(buf.readInt(), 256, "squadClassCounts");
+        Map<String, Integer> squadCounts = new HashMap<>(Math.min(squadSize, 64));
         for (int i = 0; i < squadSize; i++) {
-            squadCounts.put(buf.readUtf(), buf.readInt());
+            squadCounts.put(buf.readUtf(128), buf.readInt());
         }
 
-        Map<String, Map<String, Integer>> variantCounts = new HashMap<>();
-        int classVariantSize = buf.readInt();
+        int classVariantSize = org.esradial.es.net.CodecBounds.requireCount(buf.readInt(), 256, "classVariants");
+        Map<String, Map<String, Integer>> variantCounts = new HashMap<>(Math.min(classVariantSize, 64));
         for (int i = 0; i < classVariantSize; i++) {
-            String classId = buf.readUtf();
-            int variantSize = buf.readInt();
-            Map<String, Integer> perClass = new HashMap<>();
+            String classId = buf.readUtf(128);
+            int variantSize = org.esradial.es.net.CodecBounds.requireCount(buf.readInt(), 64, "variantsPerClass");
+            Map<String, Integer> perClass = new HashMap<>(Math.min(variantSize, 16));
             for (int j = 0; j < variantSize; j++) {
-                perClass.put(buf.readUtf(), buf.readInt());
+                perClass.put(buf.readUtf(128), buf.readInt());
             }
             variantCounts.put(classId, perClass);
         }

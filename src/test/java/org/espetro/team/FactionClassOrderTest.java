@@ -25,7 +25,9 @@ class FactionClassOrderTest {
                 "faction_id": "ORDER_SIDE",
                 "team": "ATTACK"
               },
-              "vehicles": {},
+              "vehicles": {
+                "truck": {"displayName": "Truck", "entity": ["minecraft:boat"], "max": 1}
+              },
               "classes": {
                 "zulu":    {"name":"Zulu",    "maxPlayers":1, "row":2},
                 "alpha":   {"name":"Alpha",   "maxPlayers":1, "row":1},

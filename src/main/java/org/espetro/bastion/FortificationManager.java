@@ -250,6 +250,8 @@ public final class FortificationManager {
         previews.clear();
         lastWorkTick.clear();
         lastPartDamageTick.clear();
+        pendingExplosions.clear();
+        damageResidue.clear();
         spatialIndex.clear();
     }
 

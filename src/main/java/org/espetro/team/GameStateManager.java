@@ -157,6 +157,7 @@ public class GameStateManager {
             CommanderSkillManager.getInstance().armSkillCooldownsOnBattleStart();
         }
         MinecraftForge.EVENT_BUS.post(new GamePhaseChangedEvent(previous, phase));
+        org.espetro.core.EsRadialBridge.publishPhaseChanged(previous, phase);
     }
 
     /**
@@ -2057,8 +2058,16 @@ public class GameStateManager {
             clearPlayerRoundAssignment(player);
             applyTeamAssignmentToPlayer(player, assigned);
             // applyTeamAssignmentToPlayer 只设置了 ATTACK/DEFEND 作为临时 factionId；
-            // 重连后选职业需要实际的编制 ID（如 "us_army"）。
+            // 重连后选职业需要实际的编制 ID（如 "us_army"），且必须补回 VoteManager 成员表
+            // 否则后续 CommanderGovernanceManager 恢复指挥官资格会因成员缺失而失败。
             assignFinalFactionToPlayer(player, assigned);
+            VoteManager voteManager = VoteManager.getInstance();
+            if ("ATTACK".equals(assigned)) {
+                voteManager.addAttackPlayer(player.getUUID());
+            } else if ("DEFEND".equals(assigned)) {
+                voteManager.addDefendPlayer(player.getUUID());
+            }
+            org.espetro.core.EsRadialBridge.publishPlayerTeamChanged(player, null, assigned);
             // 重连直接进入部署阶段
             if (currentPhase == GamePhase.DEPLOYING || currentPhase == GamePhase.BATTLE) {
                 prepareDeploySelection(player, assigned);

@@ -71,7 +71,7 @@ public class PartyActionPacket {
     }
 
     public static PartyActionPacket read(FriendlyByteBuf buf) {
-        Action action = Action.values()[buf.readByte()];
+        Action action = org.esradial.es.network.EsBufCodec.readEnum(buf, Action.class, "partyAction");
         UUID partyId = buf.readBoolean() ? buf.readUUID() : null;
         String password = buf.readBoolean() ? buf.readUtf(64) : null;
         UUID targetId = buf.readBoolean() ? buf.readUUID() : null;
@@ -79,7 +79,7 @@ public class PartyActionPacket {
     }
 
     public void write(FriendlyByteBuf buf) {
-        buf.writeByte(action.ordinal());
+        org.esradial.es.network.EsBufCodec.writeEnum(buf, action);
         buf.writeBoolean(partyId != null);
         if (partyId != null) buf.writeUUID(partyId);
         buf.writeBoolean(password != null && !password.isEmpty());

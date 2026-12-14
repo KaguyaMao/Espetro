@@ -18,6 +18,7 @@ public final class TroopCountOverlay {
     public static void updateTroopCounts(int attack, int defend) {
         attackTroops = Math.max(0, attack);
         defendTroops = Math.max(0, defend);
+        org.esradial.es.client.state.ClientBattlefieldView.setTickets(attackTroops, defendTroops);
         visible = true;
         if (cachedTeam == null) {
             cachedTeam = ClientGameState.getPlayerTeam();

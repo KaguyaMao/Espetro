@@ -252,7 +252,7 @@ public final class SplashVideoScreen extends Screen {
         SoundManager soundManager = Minecraft.getInstance().getSoundManager();
         try {
             probeSoundResources();
-            SoundEvent event = org.espetro.Espetro.SPLASH_AUDIO.get();
+            SoundEvent event = org.espetro.audio.EspetroSounds.SPLASH_AUDIO.get();
             boolean registered = soundManager.getSoundEvent(event.getLocation()) != null;
             if (!registered) {
                 // sounds.json 条目没进注册表（该客户端上会稳定复现），直接走 OpenAL 兜底

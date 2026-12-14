@@ -13,10 +13,32 @@ public final class LobbyMapCatalog {
     public record Bounds(double minX, double minZ, double maxX, double maxZ) {}
     public record Point(String name, int stage, double x, double z) {}
     public record Route(String name, String mode, String preset, List<Point> points) {}
+
+    /** 大厅地图缩略图 Base64 缓存（16MB 上限），避免每次大厅查询重复执行 ImageIO 缩放编解码。 */
+    private static final org.esradial.es.util.WeightedLruCache<String, String> PREVIEW_CACHE =
+        new org.esradial.es.util.WeightedLruCache<>(16L * 1024L * 1024L);
+
     private LobbyMapCatalog() {}
 
+    public static void clearPreviewCache() {
+        PREVIEW_CACHE.clear();
+    }
+
     public static String preview(ActiveMapConfig map) {
-        if (map.esPoints == null || !map.esPoints.hasBackground()) return "";
+        if (map == null || map.esPoints == null || !map.esPoints.hasBackground()) return "";
+        String cacheKey = map.mapFolder + "|" + map.esPoints.backgroundSha256;
+        String cached = PREVIEW_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        String encoded = renderPreviewBase64(map);
+        if (!encoded.isEmpty()) {
+            PREVIEW_CACHE.put(cacheKey, encoded, encoded.length() * 2L);
+        }
+        return encoded;
+    }
+
+    private static String renderPreviewBase64(ActiveMapConfig map) {
         try (var input = javax.imageio.ImageIO.createImageInputStream(
             new java.io.ByteArrayInputStream(map.esPoints.backgroundBytes()))) {
             if (input == null) return "";

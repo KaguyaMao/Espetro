@@ -40,7 +40,7 @@ public final class BattlefieldContext {
             // half-activated battlefield through the public context.
             GameConfigBridge.apply(roundConfig);
             ACTIVE.set(roundConfig);
-            SESSION_ID.incrementAndGet();
+            long sessionId = SESSION_ID.incrementAndGet();
             Espetro.LOGGER.info("激活战场配置: {} ({})，目标模式={}，路线={}",
                 roundConfig.displayName,
                 roundConfig.dimensionId,
@@ -50,13 +50,14 @@ public final class BattlefieldContext {
                     : roundConfig.esPoints.objectiveLane);
             EspetroAPI.getActiveBattlefieldSnapshot().ifPresent(snapshot ->
                 MinecraftForge.EVENT_BUS.post(new BattlefieldLifecycleEvent.Activated(snapshot)));
+            org.espetro.core.EsRadialBridge.publishBattlefieldActivated(roundConfig, sessionId);
         } else {
             clear();
         }
     }
 
     public static void clear() {
-        SESSION_ID.incrementAndGet();
+        long sessionId = SESSION_ID.incrementAndGet();
         ActiveMapConfig previous = ACTIVE.getAndSet(null);
         if (previous != null) {
             String esConfigPath = previous.esConfigDir != null
@@ -79,6 +80,7 @@ public final class BattlefieldContext {
                 previous.esPoints != null ? previous.esPoints.objectiveSeed : 0L
             );
             MinecraftForge.EVENT_BUS.post(new BattlefieldLifecycleEvent.Cleared(snapshot));
+            org.espetro.core.EsRadialBridge.publishBattlefieldCleared(previous, sessionId);
             resolvedObjectiveMode = "";
             resolvedObjectiveLane = "";
             Espetro.LOGGER.info("已清除活动战场配置");

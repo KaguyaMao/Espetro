@@ -439,14 +439,9 @@ public class ClientPacketHandlers {
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         if (mc.player == null) return;
 
-        // 更新 MUtil 轮盘技能缓存。
+        // 更新轮盘技能缓存。
         org.espetro.client.gui.TacticalRadialController.updateSkills(
             packet.isCommander(), packet.getCooldowns(), packet.getSkills());
-
-        // 如果 CommanderSkillScreen 恰好已打开，同步更新数据
-        if (mc.screen instanceof org.espetro.client.gui.CommanderSkillScreen screen) {
-            screen.updateData(packet.isCommander(), packet.getCooldowns(), packet.getSkills());
-        }
     }
 
     // ==================== Multi-dimension flow ====================
@@ -468,11 +463,9 @@ public class ClientPacketHandlers {
             || screen instanceof org.espetro.client.gui.ClassSelectionScreen
             || screen instanceof org.espetro.client.gui.ClassSelectScreen
             || screen instanceof org.espetro.client.gui.CommanderVoteScreen
-            || screen instanceof org.espetro.client.gui.CommanderSkillScreen
             || screen instanceof org.espetro.client.gui.MapVoteScreen
             || screen instanceof org.espetro.client.gui.MapRevealScreen
             || screen instanceof org.espetro.client.gui.FactionRevealScreen
-            || screen instanceof org.espetro.client.gui.FactionSelectionScreen
             || screen instanceof org.espetro.client.gui.TeamSelectionScreen
             || screen instanceof org.espetro.client.gui.TeamAssignIntroScreen
             || screen instanceof org.espetro.client.gui.VehicleDeployScreen

@@ -174,8 +174,11 @@ final class FortificationNbtSanitizer {
             ListTag passengers = input.getList("Passengers", Tag.TAG_COMPOUND);
             ListTag clean = new ListTag();
             for (Tag passenger : passengers) {
-                clean.add(sanitizeEntity((CompoundTag) passenger, 1, maxDepth, maxBytes,
-                    new FortificationConfig.EntityPolicy(), new ArrayList<>()));
+                CompoundTag cleaned = sanitizeEntity((CompoundTag) passenger, 1, maxDepth, maxBytes,
+                    new FortificationConfig.EntityPolicy(), new ArrayList<>());
+                if (cleaned != null) {
+                    clean.add(cleaned);
+                }
             }
             if (!clean.isEmpty()) output.put("Passengers", clean);
         }

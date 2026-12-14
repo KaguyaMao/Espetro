@@ -102,10 +102,14 @@ public final class FortificationEventHandler {
         }
     }
 
-    /** Missing/dead virtual entity parts settle once; manager-side removal is idempotent. */
+    /** 仅当实体被真正击毁/清除时注销工事索引；区块卸载绝不误毁已建固定武器或补给站。 */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onEntityLeave(EntityLeaveLevelEvent event) {
-        if (!event.getLevel().isClientSide()) {
+        if (event.getLevel().isClientSide()) {
+            return;
+        }
+        net.minecraft.world.entity.Entity.RemovalReason reason = event.getEntity().getRemovalReason();
+        if (reason != null && reason.shouldDestroy()) {
             FortificationManager.getInstance().removeEntity(event.getEntity().getUUID());
         }
     }

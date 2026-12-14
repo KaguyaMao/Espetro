@@ -54,8 +54,30 @@ public class EspetroClient {
         org.espetro.client.vehicle.DismountGate.register();
         org.espetro.client.vehicle.SeatSwitchGate.register();
         org.espetro.client.gui.FobSupplyHud.register();
-        net.minecraftforge.common.MinecraftForge.EVENT_BUS
-            .addListener(org.espetro.client.gui.AuraTipAboveScreen::onScreenRenderPost);
+        org.esradial.es.client.ui.EsToastOverlay.initialize();
+        org.esradial.es.client.state.ClientBattlefieldView.ensureCleanupRegistered();
+        org.esradial.es.api.EsServices.register(
+            org.esradial.es.api.VoiceSpeakerSink.class,
+            new org.esradial.es.api.VoiceSpeakerSink() {
+                @Override
+                public void updateSpeakers(java.util.List<SpeakerEntry> entries) {
+                    java.util.List<org.espetro.client.gui.TacticalHud.Speaker> converted =
+                        new java.util.ArrayList<>(entries == null ? 0 : entries.size());
+                    if (entries != null) {
+                        for (SpeakerEntry entry : entries) {
+                            converted.add(new org.espetro.client.gui.TacticalHud.Speaker(
+                                entry.playerId(), entry.displayName(), entry.channelId()));
+                        }
+                    }
+                    org.espetro.client.gui.TacticalHud.updateSpeakers(converted);
+                }
+
+                @Override
+                public boolean isTakingOverSpeakerHud() {
+                    return org.espetro.client.gui.TacticalHud.inMatch();
+                }
+            });
+        org.esradial.es.client.EsClientSessionRegistry.registerCleanup(EspetroClient::clearAllClientState);
         net.minecraftforge.common.MinecraftForge.EVENT_BUS
             .addListener(org.espetro.client.EquipZoneRenderer::onRenderLevel);
         net.minecraftforge.common.MinecraftForge.EVENT_BUS
@@ -204,12 +226,29 @@ public class EspetroClient {
     }
 
     private static void onClientLogout(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
+        clearAllClientState();
+    }
+
+    /** 退服/切服时彻底复位所有客户端瞬态缓存，防止上一局状态串台与内存残留。 */
+    private static void clearAllClientState() {
         org.espetro.client.gui.TacticalHud.reset();
-        org.espetro.client.gui.ClientGameState.setCurrentPhase(org.espetro.team.GamePhase.LOBBY);
+        org.espetro.client.gui.ClientGameState.reset();
         org.espetro.client.gui.ClientTacticalState.updateSquads(java.util.List.of(), -1, java.util.List.of(), 10.0);
         org.espetro.client.gui.MatchScoreboardScreen.updateStats(null);
         org.espetro.client.gui.FobSupplyHud.clear();
         org.espetro.client.gui.OutpostSupplyHud.clear();
+        org.espetro.client.gui.TroopCountOverlay.hide();
+        org.espetro.client.gui.EspetroTipNotifier.reset();
+        org.espetro.client.gui.ClientGovernanceState.clear();
+        org.espetro.client.gui.TutorialClientController.clear();
+        org.espetro.client.gui.TutorialOverlay.clear();
+        org.espetro.client.gui.TutorialHudOverlay.clear();
+        org.espetro.client.ClientEquipZones.clear();
+        org.espetro.client.ClientMedicState.clear();
+        org.espetro.client.FortificationPlacementController.clear();
+        org.espetro.client.FortificationWandOverlay.clear();
+        org.espetro.client.vehicle.ClientFriendlyVehicles.clear();
+        org.espetro.client.vehicle.VehicleInteractionState.clear();
     }
 
     /**

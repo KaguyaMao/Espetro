@@ -33,8 +33,10 @@ import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.server.ServerLifecycleHooks;
 import org.espetro.command.EspetroCommand;
 import org.espetro.bastion.BastionManager;
+import org.espetro.commander.ArtilleryStrikeScheduler;
+import org.espetro.core.EsRadialBridge;
 import org.espetro.dimension.BattlefieldWorldManager;
-import org.espetro.kubejs.EspetroKubeJSDefaultScripts;
+import org.espetro.gameplay.DroneCargoGuard;
 import org.espetro.network.NetworkManager;
 import org.espetro.runtime.ServerRuntimeMaintenance;
 import org.espetro.config.GameConfig;
@@ -78,24 +80,6 @@ public class Espetro {
     public static final String MOD_ID = "espetro";
     public static final Logger LOGGER = LoggerFactory.getLogger(Espetro.class);
 
-    /** 启动视频音频：必须注册进 SOUND_EVENT，否则 SoundManager 查不到事件（播放静默失败）。 */
-    public static final net.minecraftforge.registries.DeferredRegister<net.minecraft.sounds.SoundEvent> SOUND_EVENTS =
-        net.minecraftforge.registries.DeferredRegister.create(
-            net.minecraft.core.registries.Registries.SOUND_EVENT, MOD_ID);
-    public static final net.minecraftforge.registries.RegistryObject<net.minecraft.sounds.SoundEvent> SPLASH_AUDIO =
-        SOUND_EVENTS.register("splash_audio", () -> net.minecraft.sounds.SoundEvent.createVariableRangeEvent(
-            new net.minecraft.resources.ResourceLocation(MOD_ID, "splash_audio")));
-    // 诊断用：四种 sounds.json 写法各注册一个事件，用来定位哪种写法能被 SoundManager 收录
-    public static final net.minecraftforge.registries.RegistryObject<net.minecraft.sounds.SoundEvent> SPLASH_A =
-        SOUND_EVENTS.register("splash_a", () -> net.minecraft.sounds.SoundEvent.createVariableRangeEvent(
-            new net.minecraft.resources.ResourceLocation(MOD_ID, "splash_a")));
-    public static final net.minecraftforge.registries.RegistryObject<net.minecraft.sounds.SoundEvent> SPLASH_B =
-        SOUND_EVENTS.register("splash_b", () -> net.minecraft.sounds.SoundEvent.createVariableRangeEvent(
-            new net.minecraft.resources.ResourceLocation(MOD_ID, "splash_b")));
-    public static final net.minecraftforge.registries.RegistryObject<net.minecraft.sounds.SoundEvent> SPLASH_C =
-        SOUND_EVENTS.register("splash_c", () -> net.minecraft.sounds.SoundEvent.createVariableRangeEvent(
-            new net.minecraft.resources.ResourceLocation(MOD_ID, "splash_c")));
-
     private static MinecraftServer serverInstance;
 
     // 快捷键 (客户端专用，使用 Object 类型避免服务端加载问题)
@@ -106,8 +90,8 @@ public class Espetro {
     public static Object KEY_FORT_ROTATE; // R - 工事预览顺时针旋转 90°
 
     public Espetro() {
-        ensureKubeJSDefaultScriptsIfLoaded();
-        SOUND_EVENTS.register(net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus());
+        org.espetro.audio.EspetroSounds.register(
+            net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus());
         org.espetro.debug.EspetroDebugRules.register();
         // SERVER 类型（而非 COMMON）：载具交互/白名单在客户端也有一半判定，
         // 必须由服务端统一下发，避免两边 toml 不一致导致"客户端读条、服务端已放行"。
@@ -132,12 +116,6 @@ public class Espetro {
 
     public static MinecraftServer getServer() {
         return serverInstance;
-    }
-
-    private static void ensureKubeJSDefaultScriptsIfLoaded() {
-        if (ModList.get().isLoaded("kubejs")) {
-            EspetroKubeJSDefaultScripts.ensureDefaultScripts();
-        }
     }
 
     // ========== 辅助方法 ==========
@@ -243,8 +221,8 @@ public class Espetro {
         @SubscribeEvent
         public static void commonSetup(FMLCommonSetupEvent event) {
             event.enqueueWork(() -> {
-                ensureKubeJSDefaultScriptsIfLoaded();
                 org.espetro.debug.EspetroDebugRules.register();
+                EsRadialBridge.registerServices();
                 NetworkManager.registerNetwork();
                 // 初始化职业人数管理器
                 new ClassCountManager();
@@ -347,6 +325,10 @@ public class Espetro {
                 GameStateManager.getInstance().forcePlayerToHub(serverPlayer);
                 org.espetro.network.VehicleSupplyActionPacket.clearPlayerRateLimit(
                     serverPlayer.getUUID());
+                org.espetro.network.EntityResyncRequestPacket.clearPlayer(serverPlayer.getUUID());
+                org.espetro.network.LobbyQueryPacket.clearPlayer(serverPlayer.getUUID());
+                DroneCargoGuard.clearPlayerCooldown(serverPlayer.getUUID());
+                org.espetro.team.PartyManager.getInstance().removePlayerFromAnyParty(serverPlayer.getUUID());
                 org.espetro.bastion.FortificationManager.getInstance()
                     .clearPlayer(serverPlayer.getUUID());
                 ResupplySessionManager.clearPlayer(serverPlayer.getUUID());
@@ -516,6 +498,10 @@ public class Espetro {
             ServerRuntimeMaintenance.getInstance().reset();
             BattlefieldWorldManager.getInstance().resetAfterServerStop();
             org.espetro.network.VehicleSupplyActionPacket.clearRateLimits();
+            org.espetro.network.EntityResyncRequestPacket.clearAll();
+            org.espetro.network.LobbyQueryPacket.clearAll();
+            ArtilleryStrikeScheduler.clearAll();
+            DroneCargoGuard.resetDefaults();
             serverInstance = null;
         }
 

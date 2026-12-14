@@ -135,31 +135,31 @@ public class RadioRadialPacket {
     public static RadioRadialPacket read(FriendlyByteBuf buf) {
         Kind kind;
         try {
-            kind = Kind.valueOf(buf.readUtf());
+            kind = Kind.valueOf(buf.readUtf(32));
         } catch (Exception e) {
             kind = Kind.OPEN_REQUEST;
         }
         BlockPos pos = buf.readBlockPos();
-        int n = buf.readVarInt();
+        int n = org.esradial.es.net.CodecBounds.requireCount(buf.readVarInt(), 128, "radioClasses");
         List<ClassEntry> list = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
-            String classId = buf.readUtf();
-            String name = buf.readUtf();
-            String icon = buf.readUtf();
-            String iconImage = buf.readUtf();
-            String defaultVariantId = buf.readUtf();
+            String classId = buf.readUtf(64);
+            String name = buf.readUtf(128);
+            String icon = buf.readUtf(256);
+            String iconImage = buf.readUtf(256);
+            String defaultVariantId = buf.readUtf(64);
             int currentCount = buf.readVarInt();
             int maxCount = buf.readVarInt();
             boolean showCount = buf.readBoolean();
             boolean enabled = buf.readBoolean();
             boolean cooldownBlocked = buf.readBoolean();
-            String denialMessage = buf.readUtf();
-            int variantCount = buf.readVarInt();
+            String denialMessage = buf.readUtf(256);
+            int variantCount = org.esradial.es.net.CodecBounds.requireCount(buf.readVarInt(), 32, "radioVariants");
             List<VariantEntry> variants = new ArrayList<>(variantCount);
             for (int v = 0; v < variantCount; v++) {
                 variants.add(new VariantEntry(
-                    buf.readUtf(), buf.readUtf(), buf.readVarInt(), buf.readVarInt(),
-                    buf.readBoolean(), buf.readBoolean(), buf.readUtf()));
+                    buf.readUtf(64), buf.readUtf(128), buf.readVarInt(), buf.readVarInt(),
+                    buf.readBoolean(), buf.readBoolean(), buf.readUtf(256)));
             }
             list.add(new ClassEntry(classId, name, icon, iconImage, defaultVariantId,
                 currentCount, maxCount, showCount, enabled, cooldownBlocked,
