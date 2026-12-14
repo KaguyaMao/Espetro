@@ -16,6 +16,7 @@ import java.util.Set;
 public final class EspetroMixinPlugin implements IMixinConfigPlugin {
 
     private static final String SBW_MOD_ID = "superbwarfare";
+    private static final String CREATE_MOD_ID = "create";
     private static final String OPTIONAL_SEAT_MIXIN =
         "org.espetro.mixin.sbw.VehicleEntitySeatAccessMixin";
     private static final String OPTIONAL_SEAT_PACKET_MIXIN =
@@ -43,6 +44,9 @@ public final class EspetroMixinPlugin implements IMixinConfigPlugin {
         }
         if (mixinClassName != null && mixinClassName.contains(".sbw.")) {
             return isModPresent(SBW_MOD_ID);
+        }
+        if (mixinClassName != null && mixinClassName.contains(".create.")) {
+            return isModPresent(CREATE_MOD_ID);
         }
         return true;
     }

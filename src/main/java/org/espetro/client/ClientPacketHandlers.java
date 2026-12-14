@@ -619,6 +619,22 @@ public class ClientPacketHandlers {
         org.espetro.client.FortificationPlacementController.begin(packet);
     }
 
+    /** 接收服务端下发的 Create 工事蓝图模板并切换快捷栏到蓝图槽位。 */
+    public static void handleFortificationBlueprintSync(FortificationBlueprintSyncPacket packet) {
+        if (packet == null) return;
+        if (packet.compressedNbt().length > 0) {
+            org.espetro.compat.create.CreateBlueprintTemplateCache.putCompressed(
+                packet.blueprintHash(), packet.compressedNbt());
+        }
+        // 清理可能残留的原生线框预览，避免双预览叠加
+        org.espetro.client.FortificationPlacementController.clear();
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        int slot = packet.selectHotbarSlot();
+        if (mc != null && mc.player != null && slot >= 0 && slot < 9) {
+            mc.player.getInventory().selected = slot;
+        }
+    }
+
     public static void handleFortificationWand(
             org.espetro.network.FortificationWandPacket packet) {
         org.espetro.client.FortificationWandOverlay.update(packet);

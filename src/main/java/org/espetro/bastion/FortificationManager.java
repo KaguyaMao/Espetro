@@ -2,6 +2,7 @@ package org.espetro.bastion;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.nbt.CompoundTag;
@@ -17,6 +18,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.AABB;
@@ -25,9 +28,12 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.network.PacketDistributor;
 import org.espetro.Espetro;
+import org.espetro.compat.create.CreateBlueprintBridge;
+import org.espetro.compat.create.CreateBlueprintTemplateCache;
 import org.espetro.dimension.BattlefieldWorldManager;
 import org.espetro.logistics.LogisticsConfig;
 import org.espetro.mapconfig.BattlefieldContext;
+import org.espetro.network.FortificationBlueprintSyncPacket;
 import org.espetro.network.FortificationPreviewPacket;
 import org.espetro.network.FortificationProgressPacket;
 import org.espetro.network.NetworkManager;
@@ -98,6 +104,12 @@ public final class FortificationManager {
      */
     private final Map<UUID, Double> damageResidue = new HashMap<>();
     private final FortificationSpatialIndex spatialIndex = new FortificationSpatialIndex();
+    private final FortificationBuildPipeline buildPipeline = new FortificationBuildPipeline();
+    /** 记录已向每个玩家下发过的 Create 蓝图模板哈希，避免重复传输字节。 */
+    private final Map<UUID, Set<String>> sentBlueprintHashes = new HashMap<>();
+    private long pipelineTickCounter;
+    private static volatile byte[] cachedEntityPlaceholderGz;
+    private static volatile String cachedEntityPlaceholderHash;
 
     private FortificationManager() {
     }
@@ -183,7 +195,9 @@ public final class FortificationManager {
     }
 
     private record PreviewSession(UUID token, String dimension, Blueprint blueprint,
-                                  String team, long expiresAt) {
+                                  String team, long expiresAt,
+                                  boolean createBlueprintMode,
+                                  @Nullable CreateBlueprintBridge.IssuedSlot issuedSlot) {
     }
 
     private static final class Construction {
@@ -193,6 +207,9 @@ public final class FortificationManager {
         final String dimension;
         final BlockPos anchor;
         final Direction facing;
+        final Rotation rotation;
+        final Mirror mirror;
+        final boolean blueprintTransform;
         final List<WorldSlot> finalSlots;
         final List<BlockPos> footprint;
         final Set<BlockPos> missing = new HashSet<>();
@@ -203,26 +220,34 @@ public final class FortificationManager {
         /** 建造者所属编制 id（阵营）；null = 未分配编制。用于 {@code max_per_faction} 计数。 */
         @Nullable
         final String faction;
+        @Nullable
+        final UUID builderId;
         int progress;
         int structuralValue;
         boolean complete;
+        boolean materializing;
         boolean fallbackMode;
         UUID entityId;
         UUID bastionId;
 
         Construction(Blueprint blueprint, String team, String dimension, BlockPos anchor,
-                     Direction facing, List<WorldSlot> finalSlots, List<BlockPos> footprint,
-                     @Nullable UUID radioId, @Nullable String faction) {
+                     Direction facing, Rotation rotation, Mirror mirror, boolean blueprintTransform,
+                     List<WorldSlot> finalSlots, List<BlockPos> footprint,
+                     @Nullable UUID radioId, @Nullable String faction, @Nullable UUID builderId) {
             this.blueprint = blueprint;
             this.team = team;
             this.dimension = dimension;
             this.anchor = anchor.immutable();
             this.facing = facing;
+            this.rotation = rotation == null ? Rotation.NONE : rotation;
+            this.mirror = mirror == null ? Mirror.NONE : mirror;
+            this.blueprintTransform = blueprintTransform;
             this.finalSlots = List.copyOf(finalSlots);
             this.footprint = List.copyOf(footprint);
             this.radioId = radioId;
             this.mapId = stableMapId(dimension, anchor);
             this.faction = faction;
+            this.builderId = builderId;
         }
 
         int required() { return blueprint.profile.requiredProgress; }
@@ -241,6 +266,18 @@ public final class FortificationManager {
         for (PlacedFort fort : new ArrayList<>(placed.values())) {
             VehicleManager.getInstance().unregisterMappedSupplyStation(fort.mapId());
         }
+        MinecraftServer server = Espetro.getServer();
+        if (server != null) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                PreviewSession session = previews.get(player.getUUID());
+                if (session != null && session.createBlueprintMode) {
+                    CreateBlueprintBridge.reclaimManagedBlueprint(player, session.issuedSlot);
+                } else {
+                    CreateBlueprintBridge.removeAllManagedFromInventory(player);
+                }
+            }
+        }
+        buildPipeline.reset();
         constructions.clear();
         positionIndex.clear();
         placed.clear();
@@ -248,21 +285,42 @@ public final class FortificationManager {
         damageableEntityIndex.clear();
         bastionIndex.clear();
         previews.clear();
+        sentBlueprintHashes.clear();
         lastWorkTick.clear();
         lastPartDamageTick.clear();
         pendingExplosions.clear();
         damageResidue.clear();
         spatialIndex.clear();
+        pipelineTickCounter = 0L;
     }
 
-    /** Drop bounded per-player transient state without scanning world data. */
+    /** 清理单个玩家的瞬态预览与限流状态（不含世界扫描）。 */
     public void clearPlayer(UUID playerId) {
         if (playerId == null) return;
         previews.remove(playerId);
+        sentBlueprintHashes.remove(playerId);
         lastWorkTick.remove(playerId);
     }
 
-    /** Wheel selection: validate identity/role and send a bounded local preview blueprint. */
+    /** 玩家是否正持有有效的 Create 受控蓝图预览会话。 */
+    public boolean hasCreatePreview(@Nullable UUID playerId) {
+        if (playerId == null) return false;
+        PreviewSession session = previews.get(playerId);
+        return session != null && session.createBlueprintMode;
+    }
+
+    /** 供事件守卫在玩家死亡/登出/切维/开外部容器时主动回收受控蓝图并关闭预览。 */
+    public void cancelActivePreviewForPlayer(@Nullable ServerPlayer player) {
+        if (player == null) return;
+        PreviewSession session = previews.remove(player.getUUID());
+        if (session != null && session.createBlueprintMode) {
+            CreateBlueprintBridge.reclaimManagedBlueprint(player, session.issuedSlot);
+        } else {
+            CreateBlueprintBridge.removeAllManagedFromInventory(player);
+        }
+    }
+
+    /** 轮盘选中工事：校验权限后优先签发 Create 6.0.8 蓝图，未安装 Create 或满背包时降级原生线框。 */
     @Nullable
     public String beginPreview(ServerPlayer player, String fortId) {
         String common = validateCommon(player);
@@ -277,10 +335,46 @@ public final class FortificationManager {
         String limitError = checkFactionLimit(player, blueprint.definition);
         if (limitError != null) return limitError;
 
+        // 切换工事预览前，先回收旧会话可能持有的受控蓝图并还原原装备
+        PreviewSession oldSession = previews.remove(player.getUUID());
+        if (oldSession != null && oldSession.createBlueprintMode) {
+            CreateBlueprintBridge.reclaimManagedBlueprint(player, oldSession.issuedSlot);
+        }
+
         UUID token = UUID.randomUUID();
         String dimension = player.level().dimension().location().toString();
-        previews.put(player.getUUID(), new PreviewSession(token, dimension, blueprint, team,
-            player.serverLevel().getGameTime() + PREVIEW_LIFETIME_TICKS));
+        long expiresAt = player.serverLevel().getGameTime() + PREVIEW_LIFETIME_TICKS;
+
+        if (CreateBlueprintBridge.isCreateLoaded()) {
+            byte[] gz = resolveBlueprintNbtGz(blueprint);
+            String hash = resolveBlueprintHash(blueprint);
+            Vec3i bounds = blueprint.template != null ? blueprint.template.size() : new Vec3i(1, 1, 1);
+            if (gz.length > 0 && gz.length <= FortificationBlueprintSyncPacket.MAX_BLUEPRINT_BYTES) {
+                CreateBlueprintTemplateCache.putCompressed(hash, gz);
+                CreateBlueprintBridge.IssuedSlot issued = CreateBlueprintBridge.issueManagedBlueprint(
+                    player, token, blueprint.id, blueprint.displayName, hash, bounds);
+                if (issued != null) {
+                    boolean firstTime = sentBlueprintHashes
+                        .computeIfAbsent(player.getUUID(), ignored -> new HashSet<>())
+                        .add(hash);
+                    byte[] payload = firstTime ? gz : new byte[0];
+                    NetworkManager.sendFortificationBlueprintSync(player,
+                        new FortificationBlueprintSyncPacket(
+                            hash, blueprint.id, blueprint.displayName, payload, issued.blueprintHotbarSlot()));
+                    previews.put(player.getUUID(), new PreviewSession(
+                        token, dimension, blueprint, team, expiresAt, true, issued));
+                    player.displayClientMessage(Component.literal(
+                        "§b[工事蓝图] §f已装备 " + blueprint.displayName
+                            + " §7（右键放置投影，按住 Alt 切工具，选择打印确认部署）"), true);
+                    return null;
+                }
+                player.displayClientMessage(
+                    Component.literal("§e背包已满，无法签发机械动力蓝图，已自动切换为线框预览模式。"), true);
+            }
+        }
+
+        previews.put(player.getUUID(), new PreviewSession(
+            token, dimension, blueprint, team, expiresAt, false, null));
         List<FortificationPreviewPacket.Offset> offsets = blueprint.slots.stream()
             .map(slot -> new FortificationPreviewPacket.Offset(
                 slot.offset.getX(), slot.offset.getY(), slot.offset.getZ()))
@@ -291,44 +385,107 @@ public final class FortificationManager {
     }
 
     @Nullable
-    public String cancelPreview(ServerPlayer player, UUID token) {
+    public String cancelPreview(ServerPlayer player, @Nullable UUID token) {
         PreviewSession preview = previews.get(player.getUUID());
-        if (preview != null && preview.token.equals(token)) previews.remove(player.getUUID());
+        if (preview != null && (token == null || preview.token.equals(token))) {
+            previews.remove(player.getUUID());
+            if (preview.createBlueprintMode) {
+                CreateBlueprintBridge.reclaimManagedBlueprint(player, preview.issuedSlot);
+            }
+        } else {
+            CreateBlueprintBridge.removeAllManagedFromInventory(player);
+        }
         return null;
     }
 
-    /** Confirm the exact client outline after repeating every authoritative validation. */
+    /** 原生线框预览确认入口（未安装 Create 或背包满降级时使用）。 */
     @Nullable
     public String confirmPreview(ServerPlayer player, UUID token, BlockPos anchor, Direction facing) {
-        PreviewSession preview = previews.get(player.getUUID());
-        if (preview == null || !preview.token.equals(token)) return "§c工事预览已失效，请重新选择。";
-        if (preview.expiresAt < player.serverLevel().getGameTime()) {
-            previews.remove(player.getUUID());
-            return "§c工事预览已超时，请重新选择。";
-        }
-        if (!preview.dimension.equals(player.level().dimension().location().toString())) {
-            previews.remove(player.getUUID());
-            return "§c你已离开预览所在区域。";
+        PreviewSession preview = validatePreviewSession(player, token);
+        if (preview == null) {
+            return previewSessionError(player, token);
         }
         String common = validateCommon(player);
         if (common != null) return common;
         if (facing == null || !facing.getAxis().isHorizontal()) return "§c无效的工事方向。";
-        // 朝向可以是玩家用 R 键旋转过的 4 个水平方向之一，因此不再要求等于视线方向。
         BlockPos serverTarget = raycastPlacePos(player);
         if (serverTarget == null || !serverTarget.equals(anchor)
             || player.getEyePosition().distanceToSqr(Vec3.atCenterOf(anchor)) > 64.0D) {
             return "§c放置点已变化，请重新对准后确认。";
         }
+        List<WorldSlot> finalSlots = transform(preview.blueprint.slots, anchor, facing);
+        return finalizePlacement(player, preview, anchor, facing,
+            FortificationTransform.rotation(facing), Mirror.NONE, false, finalSlots);
+    }
+
+    /** Create 6.0.8 蓝图全息投影确认入口（携带精确 anchor + Rotation + Mirror）。 */
+    @Nullable
+    public String confirmBlueprintPreview(ServerPlayer player, UUID token, BlockPos anchor,
+                                          Rotation rotation, Mirror mirror) {
+        PreviewSession preview = validatePreviewSession(player, token);
+        if (preview == null) {
+            CreateBlueprintBridge.removeAllManagedFromInventory(player);
+            return previewSessionError(player, token);
+        }
+        String common = validateCommon(player);
+        if (common != null) return common;
+        if (anchor == null
+            || !FortificationPlacementValidator.isWithinReach(
+                player.getEyePosition(), anchor, FortificationPlacementValidator.BLUEPRINT_MAX_REACH)) {
+            return "§c蓝图部署位置超出允许范围（最大 "
+                + (int) FortificationPlacementValidator.BLUEPRINT_MAX_REACH + " 格），请靠近后重新确认。";
+        }
+        Rotation safeRot = rotation == null ? Rotation.NONE : rotation;
+        Mirror safeMirror = mirror == null ? Mirror.NONE : mirror;
+        Direction facing = FortificationTransform.toHorizontalFacing(safeRot);
+        List<WorldSlot> finalSlots = transformBlueprint(preview.blueprint, anchor, safeRot, safeMirror);
+        return finalizePlacement(player, preview, anchor, facing, safeRot, safeMirror, true, finalSlots);
+    }
+
+    @Nullable
+    private PreviewSession validatePreviewSession(ServerPlayer player, UUID token) {
+        PreviewSession preview = previews.get(player.getUUID());
+        if (preview == null || !preview.token.equals(token)) return null;
+        if (preview.expiresAt < player.serverLevel().getGameTime()) return null;
+        if (!preview.dimension.equals(player.level().dimension().location().toString())) return null;
+        return preview;
+    }
+
+    private String previewSessionError(ServerPlayer player, UUID token) {
+        PreviewSession preview = previews.get(player.getUUID());
+        if (preview == null || !preview.token.equals(token)) {
+            return "§c工事预览已失效，请重新选择。";
+        }
+        previews.remove(player.getUUID());
+        if (preview.createBlueprintMode) {
+            CreateBlueprintBridge.reclaimManagedBlueprint(player, preview.issuedSlot);
+        }
+        if (preview.expiresAt < player.serverLevel().getGameTime()) {
+            return "§c工事预览已超时，请重新选择。";
+        }
+        return "§c你已离开预览所在区域。";
+    }
+
+    /** 原生线框与 Create 蓝图共享的权威落地方块与占位块部署入口。 */
+    @Nullable
+    private String finalizePlacement(ServerPlayer player, PreviewSession preview, BlockPos anchor,
+                                     Direction facing, Rotation rotation, Mirror mirror,
+                                     boolean blueprintTransform, List<WorldSlot> finalSlots) {
         String roleError = validateSelectionRole(player, preview.blueprint);
         if (roleError != null) return roleError;
         String limitError = checkFactionLimit(player, preview.blueprint.definition);
         if (limitError != null) return limitError;
 
-        List<WorldSlot> finalSlots = transform(preview.blueprint.slots, anchor, facing);
-        List<BlockPos> footprint = footprint(finalSlots);
-        if (!spaceIsClear(player.serverLevel(), finalSlots, player)) return "§c红色范围内存在实体（工事可以顶掉方块，但不能压在玩家/生物身上）。";
+        ServerLevel level = player.serverLevel();
+        List<BlockPos> occupiedCells = finalSlots.stream().map(slot -> slot.pos).toList();
+        if (FortificationPlacementValidator.isInsideAnyMainBase(level, occupiedCells)) {
+            return "§c不能在主基地保护区范围内建造工事。";
+        }
+        if (!spaceIsClear(level, finalSlots, player)) {
+            return "§c范围内存在活体实体（工事可以顶掉方块，但不能压在玩家或生物身上）。";
+        }
         for (WorldSlot slot : finalSlots) {
-            if (positionIndex.containsKey(posKey(player.serverLevel(), slot.pos))) {
+            if (positionIndex.containsKey(posKey(level, slot.pos))) {
                 return "§c该空间已被其他工事占用。";
             }
         }
@@ -337,35 +494,123 @@ public final class FortificationManager {
         if (backing.error != null) return backing.error;
         if (!debitBacking(player, preview.blueprint, backing, anchor)) return "§c建造资源不足。";
 
+        List<BlockPos> footprint = footprint(finalSlots);
         Construction construction = new Construction(preview.blueprint, preview.team,
-            preview.dimension, anchor, facing, finalSlots, footprint, backing.radioId,
-            currentFaction(player));
-        if (!placeFoundations(player.serverLevel(), construction, 0)) {
+            preview.dimension, anchor, facing, rotation, mirror, blueprintTransform,
+            finalSlots, footprint, backing.radioId, currentFaction(player), player.getUUID());
+        if (!placeFoundations(level, construction, 0)) {
             refundBacking(player, preview.blueprint, backing);
-            return "§c施工底座放置失败。";
+            return "§c施工占位块放置失败。";
         }
-        registerConstruction(player.serverLevel(), construction);
+        registerConstruction(level, construction);
         previews.remove(player.getUUID());
-        // instant 工事（如电台）：放置即建成，不走施工阶段
+        if (preview.createBlueprintMode) {
+            CreateBlueprintBridge.reclaimManagedBlueprint(player, preview.issuedSlot);
+        }
+
+        // instant 工事（如电台）：放置即建成，跳过等待施工阶段
         if (preview.blueprint.definition.construction.instant) {
             construction.progress = construction.required();
-            if (complete(player.serverLevel(), construction, player)) {
+            if (completeImmediateOrQueued(level, construction, player)) {
                 sendProgress(player, construction, true);
                 player.sendSystemMessage(Component.literal("§a"
                     + preview.blueprint.displayName + "§a 已直接建成，可立即使用。"));
                 return null;
             }
-            // 最终空间被占用 → 退化为普通施工
             construction.progress = 0;
-            updateFoundationStage(player.serverLevel(), construction);
+            updateFoundationStage(level, construction);
             sendProgress(player, construction, true);
             player.sendSystemMessage(Component.literal(
-                "§e最终空间被占用，已改为普通施工：清空后按住工兵铲左键修建。"));
+                "§e最终空间被占用，已改为普通施工：清空后等待自动建成或用工兵铲修建。"));
             return null;
         }
         sendProgress(player, construction, true);
-        player.sendSystemMessage(Component.literal("§a施工范围已确认，按住工兵铲左键开始修建。"));
+        int autoSeconds = preview.blueprint.definition.construction.autoBuildSeconds;
+        if (autoSeconds > 0) {
+            player.sendSystemMessage(Component.literal("§a施工占位块已部署，预计 §e" + autoSeconds
+                + " 秒§a后自动变为真实工事（施工期间可用工兵铲左键加速）。"));
+        } else {
+            player.sendSystemMessage(Component.literal("§a施工范围已确认，按住工兵铲左键开始修建。"));
+        }
         return null;
+    }
+
+    private static byte[] resolveBlueprintNbtGz(Blueprint blueprint) {
+        if (blueprint.template != null && blueprint.template.cleanBlueprintNbtGz() != null
+            && blueprint.template.cleanBlueprintNbtGz().length > 0) {
+            return blueprint.template.cleanBlueprintNbtGz();
+        }
+        return entityPlaceholderBlueprintGz();
+    }
+
+    private static String resolveBlueprintHash(Blueprint blueprint) {
+        if (blueprint.template != null && blueprint.template.blueprintHash() != null
+            && !blueprint.template.blueprintHash().isBlank()) {
+            return blueprint.template.blueprintHash();
+        }
+        entityPlaceholderBlueprintGz();
+        return cachedEntityPlaceholderHash;
+    }
+
+    private static byte[] entityPlaceholderBlueprintGz() {
+        byte[] existing = cachedEntityPlaceholderGz;
+        if (existing == null) {
+            existing = FortificationTemplateCompiler.buildEntityPlaceholderBlueprintGz();
+            cachedEntityPlaceholderGz = existing;
+            cachedEntityPlaceholderHash = "entity_" + FortificationTemplateCompiler.shortSha256(existing);
+        }
+        return existing;
+    }
+
+    /**
+     * 每 tick 驱动工事全生命周期管线：
+     * 1) 结算本 tick 爆炸命中；
+     * 2) 推进分帧真实方块替换队列（每 tick ≤ 128 格）；
+     * 3) 每 10 tick 推进 {@code auto_build_seconds > 0} 的占位块施工进度并在完工后排入真实化队列。
+     */
+    public void tickPipeline(@Nullable MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        settleExplosionDamage(server);
+        buildPipeline.tickMaterialize();
+        pipelineTickCounter++;
+        if (pipelineTickCounter % FortificationBuildPipeline.AUTO_ADVANCE_INTERVAL_TICKS != 0) {
+            return;
+        }
+        if (constructions.isEmpty()) {
+            return;
+        }
+        for (Construction c : new ArrayList<>(constructions.values())) {
+            if (c == null || c.complete || c.materializing) {
+                continue;
+            }
+            int autoSeconds = c.blueprint.definition.construction.autoBuildSeconds;
+            if (autoSeconds <= 0) {
+                continue;
+            }
+            ServerLevel level = levelFor(c);
+            if (level == null) {
+                continue;
+            }
+            if (c.progress < c.required()) {
+                int step = buildPipeline.nextAutoAdvance(
+                    c.id, c.required(), autoSeconds,
+                    FortificationBuildPipeline.AUTO_ADVANCE_INTERVAL_TICKS);
+                if (step > 0) {
+                    c.progress = Math.min(c.required(), c.progress + step);
+                    restoreProportional(level, c);
+                    updateFoundationStage(level, c);
+                    if (c.blueprint.definition.behaviorType == FortificationConfig.Behavior.RADIO) {
+                        FobSupplyTracker.notifyConstructionProgressChanged(level, c.anchor, c.team);
+                    }
+                }
+            }
+            if (c.progress >= c.required() && !c.complete && !c.materializing) {
+                ServerPlayer builder = c.builderId == null ? null : server.getPlayerList().getPlayer(c.builderId);
+                enqueueCompletion(level, c, builder);
+            }
+        }
     }
 
     /** One O(1), per-player-rate-limited shovel operation. */
@@ -433,15 +678,16 @@ public final class FortificationManager {
                 }
             }
         } else if (build) {
+            if (construction.materializing) return;
             int old = construction.progress;
             construction.progress = Math.min(construction.required(), old
                 + construction.blueprint.profile.buildPerHit);
             restoreProportional(level, construction);
             if (!construction.complete) updateFoundationStage(level, construction);
             if (!construction.complete && construction.progress >= construction.required()) {
-                if (!complete(level, construction, player)) {
+                if (!enqueueCompletion(level, construction, player)) {
                     construction.progress = construction.required();
-                    player.displayClientMessage(Component.literal("§e最终空间被占用，清空后再次铲击。"), true);
+                    player.displayClientMessage(Component.literal("§e最终空间被占用，清空后再次铲击或等待自动建成。"), true);
                 }
             }
         } else {
@@ -1196,6 +1442,118 @@ public final class FortificationManager {
         }
     }
 
+    /** instant 工事：小模板同步立刻建成，超大模板交由分帧队列平滑写入。 */
+    private boolean completeImmediateOrQueued(ServerLevel level, Construction c, @Nullable Entity actor) {
+        if (c.blueprint.kind == Kind.ENTITY
+            || c.finalSlots.size() <= FortificationBuildPipeline.DEFAULT_MAX_BLOCKS_PER_TICK) {
+            return complete(level, c, actor);
+        }
+        return enqueueCompletion(level, c, actor);
+    }
+
+    /**
+     * 将已达 100% 施工进度的工事提交至分帧真实方块替换队列（每 tick ≤ 128 格）；
+     * 纯实体型工事直接清除占位块并生成实体。
+     */
+    private boolean enqueueCompletion(ServerLevel level, Construction c, @Nullable Entity actor) {
+        if (c.complete || c.materializing) {
+            return true;
+        }
+        if (!completionSpaceAvailable(level, c)) {
+            return false;
+        }
+        if (c.blueprint.kind == Kind.ENTITY) {
+            return complete(level, c, actor);
+        }
+        List<WorldSlot> writableSlots = c.finalSlots.stream()
+            .filter(slot -> slot.touch != FortificationTemplateCompiler.Touch.IGNORE)
+            .toList();
+        c.materializing = true;
+        List<BlockSnapshot> snapshots = new ArrayList<>(writableSlots.size());
+        boolean accepted = buildPipeline.enqueueMaterialize(c.id, writableSlots,
+            new FortificationBuildPipeline.MaterializeCallbacks<>() {
+                @Override
+                public boolean onStart() {
+                    if (!constructions.containsKey(c.id) || !completionSpaceAvailable(level, c)) {
+                        return false;
+                    }
+                    removeFoundations(level, c);
+                    return true;
+                }
+
+                @Override
+                public boolean placeSlot(WorldSlot slot) {
+                    if (!constructions.containsKey(c.id)) {
+                        return false;
+                    }
+                    try {
+                        snapshots.add(snapshot(level, slot.pos));
+                        BlockState state = slot.touch == FortificationTemplateCompiler.Touch.EXPLICIT_AIR
+                            ? Blocks.AIR.defaultBlockState() : slot.state;
+                        if (state == null || !level.setBlock(slot.pos, state, 3)) {
+                            return false;
+                        }
+                        if (slot.blockEntityNbt != null) {
+                            BlockEntity target = level.getBlockEntity(slot.pos);
+                            if (target == null) {
+                                return false;
+                            }
+                            CompoundTag clean = slot.blockEntityNbt.copy();
+                            clean.putInt("x", slot.pos.getX());
+                            clean.putInt("y", slot.pos.getY());
+                            clean.putInt("z", slot.pos.getZ());
+                            target.load(clean);
+                            target.setChanged();
+                        }
+                        return true;
+                    } catch (Exception e) {
+                        Espetro.LOGGER.error("分帧放置工事方块失败 {} pos={}", c.blueprint.id, slot.pos, e);
+                        return false;
+                    }
+                }
+
+                @Override
+                public void onComplete() {
+                    if (!constructions.containsKey(c.id)) {
+                        return;
+                    }
+                    List<UUID> spawned = new ArrayList<>();
+                    if (!spawnStructureEntities(level, c, spawned)
+                        || !activateCompletedBehavior(level, c, actor)) {
+                        rollbackSpawnedEntities(level, c, spawned);
+                        restore(level, snapshots);
+                        placeFoundations(level, c, 6);
+                        c.materializing = false;
+                        return;
+                    }
+                    c.complete = true;
+                    c.materializing = false;
+                    c.structuralValue = c.blueprint.definition.durability.structuralValue;
+                    c.missing.clear();
+                    if (actor instanceof ServerPlayer player) {
+                        sendProgress(player, c, true);
+                    }
+                    if (c.blueprint.definition.behaviorType == FortificationConfig.Behavior.RADIO) {
+                        FobSupplyTracker.notifyConstructionProgressChanged(level, c.anchor, c.team);
+                    }
+                }
+
+                @Override
+                public void onFailure() {
+                    if (!constructions.containsKey(c.id)) {
+                        return;
+                    }
+                    restore(level, snapshots);
+                    placeFoundations(level, c, 6);
+                    c.materializing = false;
+                }
+            });
+        if (!accepted) {
+            c.materializing = false;
+        }
+        return accepted;
+    }
+
     private boolean complete(ServerLevel level, Construction c, @Nullable Entity actor) {
         if (!completionSpaceAvailable(level, c)) return false;
         removeFoundations(level, c);
@@ -1205,26 +1563,37 @@ public final class FortificationManager {
             placeFoundations(level, c, 6);
             return false;
         }
+        if (!activateCompletedBehavior(level, c, actor)) {
+            clearFinalBlocks(level, c);
+            placeFoundations(level, c, 6);
+            return false;
+        }
+        c.complete = true;
+        c.materializing = false;
+        c.structuralValue = c.blueprint.definition.durability.structuralValue;
+        c.missing.clear();
+        buildPipeline.clearAutoState(c.id);
+        return true;
+    }
 
+    private boolean activateCompletedBehavior(ServerLevel level, Construction c, @Nullable Entity actor) {
         FortificationConfig.Behavior behavior = c.blueprint.definition.behaviorType;
         if (behavior == FortificationConfig.Behavior.RADIO) {
             String name = nextBastionName(c.team, true);
             BastionData radio = BastionManager.getInstance().createRadio(level, c.anchor, c.team, name);
             if (radio == null) {
-                clearFinalBlocks(level, c);
-                placeFoundations(level, c, 6);
                 return false;
             }
             c.bastionId = radio.getBastionId();
             bastionIndex.put(c.bastionId, c.id);
-            BastionManager.getInstance().setBastionCooldown(actor instanceof ServerPlayer p ? p.getUUID() : UUID.randomUUID());
+            BastionManager.getInstance().setBastionCooldown(
+                actor instanceof ServerPlayer p ? p.getUUID()
+                    : (c.builderId != null ? c.builderId : UUID.randomUUID()));
             Espetro.broadcastToTeam(c.team, "§6[Radio] §a" + name + " §a已建成。");
         } else if (behavior == FortificationConfig.Behavior.HAB) {
             String name = nextBastionName(c.team, false);
             BastionData hab = BastionManager.getInstance().createHab(level, c.anchor, c.team, name);
             if (hab == null) {
-                clearFinalBlocks(level, c);
-                placeFoundations(level, c, 6);
                 return false;
             }
             c.bastionId = hab.getBastionId();
@@ -1233,9 +1602,6 @@ public final class FortificationManager {
         } else {
             registerCompletedConfig(c);
         }
-        c.complete = true;
-        c.structuralValue = c.blueprint.definition.durability.structuralValue;
-        c.missing.clear();
         return true;
     }
 
@@ -1354,6 +1720,8 @@ public final class FortificationManager {
         spatialIndex.remove(c.id);
         pendingExplosions.remove(c.id);
         damageResidue.remove(c.id);
+        buildPipeline.cancel(c.id);
+        c.materializing = false;
     }
 
     private static List<WorldSlot> transform(List<Slot> slots, BlockPos anchor, Direction facing) {
@@ -1364,6 +1732,33 @@ public final class FortificationManager {
                 : slot.state.rotate(FortificationTransform.rotation(facing));
             result.add(new WorldSlot(slot.templateIndex, anchor.offset(relative), state,
                 slot.blockEntityNbt == null ? null : slot.blockEntityNbt.copy(), slot.touch));
+        }
+        return result;
+    }
+
+    /** Create 6.0.8 蓝图模式：直接按原版 StructureTemplate 的 (Mirror -> Rotation) 将局部方块精确投影到世界。 */
+    private static List<WorldSlot> transformBlueprint(Blueprint blueprint, BlockPos anchor,
+                                                      Rotation rotation, Mirror mirror) {
+        if (blueprint.template == null || blueprint.template.rawBlocks().isEmpty()) {
+            return List.of(new WorldSlot(-1, anchor.immutable(), null, null,
+                FortificationTemplateCompiler.Touch.EXPLICIT_AIR));
+        }
+        List<FortificationTemplateCompiler.RawBlock> rawBlocks = blueprint.template.rawBlocks();
+        List<WorldSlot> result = new ArrayList<>(rawBlocks.size());
+        for (FortificationTemplateCompiler.RawBlock raw : rawBlocks) {
+            if (raw.touch() == FortificationTemplateCompiler.Touch.IGNORE) {
+                continue;
+            }
+            BlockPos relative = FortificationTransform.applyBlueprintTransform(raw.local(), rotation, mirror);
+            BlockState state = raw.touch() == FortificationTemplateCompiler.Touch.EXPLICIT_AIR
+                ? Blocks.AIR.defaultBlockState()
+                : FortificationTransform.applyBlueprintTransform(raw.state(), rotation, mirror);
+            result.add(new WorldSlot(raw.index(), anchor.offset(relative), state,
+                raw.blockEntity() == null ? null : raw.blockEntity().copy(), raw.touch()));
+        }
+        if (result.isEmpty()) {
+            result.add(new WorldSlot(-1, anchor.immutable(), null, null,
+                FortificationTemplateCompiler.Touch.EXPLICIT_AIR));
         }
         return result;
     }
@@ -1384,26 +1779,17 @@ public final class FortificationManager {
     }
 
     /**
-     * 放置空间是否可用。
-     *
-     * <p>地图方块不再阻止放置：工事落地时会直接顶掉占位方块（见 {@link #placeFinalBlocks}），
-     * 因此这里只拦活体实体（放置者本人除外）。</p>
+     * 放置空间是否可用（合并为 1 次联合包围盒实体查询 + 内存精确相交，杜绝 N 次区块扫描）。
      */
     private static boolean spaceIsClear(ServerLevel level, List<WorldSlot> slots, ServerPlayer placer) {
-        for (WorldSlot slot : slots) {
-            if (!level.getEntities((Entity) null, new AABB(slot.pos), entity -> entity != placer
-                && entity instanceof LivingEntity && entity.isAlive()).isEmpty()) return false;
-        }
-        return true;
+        List<BlockPos> cells = slots.stream().map(slot -> slot.pos).toList();
+        return !FortificationPlacementValidator.hasBlockingLivingEntity(level, cells, placer);
     }
 
-    /** 完工空间是否可用：同样忽略地图方块，只拦活体实体。 */
+    /** 完工空间是否可用：同样合并为 1 次联合包围盒实体查询，只拦活体实体。 */
     private static boolean completionSpaceAvailable(ServerLevel level, Construction c) {
-        for (WorldSlot slot : c.finalSlots) {
-            if (!level.getEntities((Entity) null, new AABB(slot.pos), entity -> entity instanceof LivingEntity
-                && entity.isAlive()).isEmpty()) return false;
-        }
-        return true;
+        List<BlockPos> cells = c.finalSlots.stream().map(slot -> slot.pos).toList();
+        return !FortificationPlacementValidator.hasBlockingLivingEntity(level, cells, null);
     }
 
     private static boolean isReplaceable(BlockState state) {
@@ -1472,38 +1858,71 @@ public final class FortificationManager {
                     target.setChanged();
                 }
             }
-            if (c.blueprint.template != null) {
-                for (FortificationTemplateCompiler.OrientedEntity info
-                    : c.blueprint.template.oriented(c.facing).entities()) {
-                    CompoundTag tag = info.visualNbt().copy();
-                    Entity entity = EntityType.loadEntityRecursive(tag, level, loaded -> {
-                        Vec3 relative = info.relativePosition();
-                        loaded.setPos(c.anchor.getX() + relative.x,
-                            c.anchor.getY() + relative.y, c.anchor.getZ() + relative.z);
-                        loaded.setYRot(c.facing.toYRot());
-                        return loaded;
-                    });
-                    if (entity == null || !level.addFreshEntity(entity)) {
-                        throw new IllegalStateException("结构实体生成失败: " + info.type());
-                    }
-                    spawned.add(entity.getUUID());
-                    c.spawnedEntities.add(entity.getUUID());
-                    entityIndex.put(entity.getUUID(), c.id);
-                    damageableEntityIndex.put(entity.getUUID(), info.damageable());
-                }
+            if (!spawnStructureEntities(level, c, spawned)) {
+                throw new IllegalStateException("结构实体生成失败");
             }
             return true;
         } catch (Exception e) {
             Espetro.LOGGER.error("工事结构事务放置失败 {}，正在回滚", c.blueprint.id, e);
-            for (UUID id : spawned) {
-                Entity entity = level.getEntity(id);
-                if (entity != null) entity.discard();
-                c.spawnedEntities.remove(id);
-                entityIndex.remove(id);
-                damageableEntityIndex.remove(id);
-            }
+            rollbackSpawnedEntities(level, c, spawned);
             restore(level, snapshots);
             return false;
+        }
+    }
+
+    private boolean spawnStructureEntities(ServerLevel level, Construction c, List<UUID> spawnedOut) {
+        if (c.blueprint.template == null) {
+            return true;
+        }
+        if (c.blueprintTransform) {
+            for (FortificationTemplateCompiler.CompiledEntity info : c.blueprint.template.rawEntities()) {
+                CompoundTag tag = info.visualNbt().copy();
+                Vec3 relative = FortificationTransform.applyBlueprintTransform(
+                    info.localPosition(), c.rotation, c.mirror);
+                Entity entity = EntityType.loadEntityRecursive(tag, level, loaded -> {
+                    loaded.setPos(c.anchor.getX() + relative.x,
+                        c.anchor.getY() + relative.y, c.anchor.getZ() + relative.z);
+                    loaded.setYRot(c.facing.toYRot());
+                    return loaded;
+                });
+                if (entity == null || !level.addFreshEntity(entity)) {
+                    return false;
+                }
+                spawnedOut.add(entity.getUUID());
+                c.spawnedEntities.add(entity.getUUID());
+                entityIndex.put(entity.getUUID(), c.id);
+                damageableEntityIndex.put(entity.getUUID(), info.damageable());
+            }
+            return true;
+        }
+        for (FortificationTemplateCompiler.OrientedEntity info
+            : c.blueprint.template.oriented(c.facing).entities()) {
+            CompoundTag tag = info.visualNbt().copy();
+            Entity entity = EntityType.loadEntityRecursive(tag, level, loaded -> {
+                Vec3 relative = info.relativePosition();
+                loaded.setPos(c.anchor.getX() + relative.x,
+                    c.anchor.getY() + relative.y, c.anchor.getZ() + relative.z);
+                loaded.setYRot(c.facing.toYRot());
+                return loaded;
+            });
+            if (entity == null || !level.addFreshEntity(entity)) {
+                return false;
+            }
+            spawnedOut.add(entity.getUUID());
+            c.spawnedEntities.add(entity.getUUID());
+            entityIndex.put(entity.getUUID(), c.id);
+            damageableEntityIndex.put(entity.getUUID(), info.damageable());
+        }
+        return true;
+    }
+
+    private void rollbackSpawnedEntities(ServerLevel level, Construction c, List<UUID> spawned) {
+        for (UUID id : spawned) {
+            Entity entity = level.getEntity(id);
+            if (entity != null) entity.discard();
+            c.spawnedEntities.remove(id);
+            entityIndex.remove(id);
+            damageableEntityIndex.remove(id);
         }
     }
 

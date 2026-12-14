@@ -183,6 +183,7 @@ public class NetworkManager {
         registerC2S(BuildFortificationPacket.class, BuildFortificationPacket::write, BuildFortificationPacket::read, BuildFortificationPacket::handle);
         registerBidirectional(FortificationCatalogPacket.class, FortificationCatalogPacket::write, FortificationCatalogPacket::read, FortificationCatalogPacket::handle);
         registerS2C(FortificationPreviewPacket.class, FortificationPreviewPacket::write, FortificationPreviewPacket::read, FortificationPreviewPacket::handle);
+        registerS2C(FortificationBlueprintSyncPacket.class, FortificationBlueprintSyncPacket::write, FortificationBlueprintSyncPacket::read, FortificationBlueprintSyncPacket::handle);
         registerC2S(FortificationPlacementPacket.class, FortificationPlacementPacket::write, FortificationPlacementPacket::read, FortificationPlacementPacket::handle);
         registerC2S(FortificationWorkPacket.class, FortificationWorkPacket::write, FortificationWorkPacket::read, FortificationWorkPacket::handle);
         registerS2C(FortificationProgressPacket.class, FortificationProgressPacket::write, FortificationProgressPacket::read, FortificationProgressPacket::handle);
@@ -281,6 +282,29 @@ public class NetworkManager {
                                                    net.minecraft.core.BlockPos anchor,
                                                    net.minecraft.core.Direction facing) {
         NET.sendToServer(new FortificationPlacementPacket(action, token, anchor, facing));
+    }
+
+    /** Create 6.0.8 蓝图模式确认放置（携带精确锚点、旋转与镜像）。 */
+    public static void sendFortificationBlueprintConfirm(UUID token,
+                                                         net.minecraft.core.BlockPos anchor,
+                                                         net.minecraft.world.level.block.Rotation rotation,
+                                                         net.minecraft.world.level.block.Mirror mirror) {
+        NET.sendToServer(FortificationPlacementPacket.confirmBlueprint(token, anchor, rotation, mirror));
+    }
+
+    /** 取消当前工事预览并请求服务端回收受控蓝图。 */
+    public static void sendFortificationCancel(UUID token) {
+        if (token != null) {
+            NET.sendToServer(FortificationPlacementPacket.cancel(token));
+        }
+    }
+
+    /** 下发清洗后的 Create 蓝图模板 NBT 到指定客户端。 */
+    public static void sendFortificationBlueprintSync(ServerPlayer player,
+                                                      FortificationBlueprintSyncPacket packet) {
+        if (player != null && packet != null) {
+            NET.send(PacketDistributor.PLAYER.with(() -> player), packet);
+        }
     }
 
     public static void sendFortificationWork(net.minecraft.core.BlockPos target, boolean build) {

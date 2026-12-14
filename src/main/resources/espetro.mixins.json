@@ -24,7 +24,8 @@
     "sbw.CustomExplosionBlockGateMixin",
     "sbw.SbwLevelDestroyBlockGateMixin",
     "dragonrise.DragonVehicleLoginCleanupMixin",
-    "dragonrise.DragonVehicleDeployerIdleClearMixin"
+    "dragonrise.DragonVehicleDeployerIdleClearMixin",
+    "create.CreateSchematicItemMixin"
   ],
   "client": [
     "client.BattleChatLinesMixin",
@@ -36,7 +37,8 @@
     "client.ClientLevelEntityRetryAccessor",
     "client.SplashBufferSwapMixin",
     "client.SplashStartupReloadMixin",
-    "client.SoundEngineStateAccessor"
+    "client.SoundEngineStateAccessor",
+    "create.CreateSchematicHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 0

@@ -152,7 +152,10 @@ public class EspetroClient {
 
         net.minecraft.client.KeyMapping radialKey =
             Espetro.KEY_RADIAL instanceof net.minecraft.client.KeyMapping key ? key : null;
-        org.espetro.client.gui.TacticalRadialController.tick(mc, radialKey);
+        // 手持 Create 受控工事蓝图时将 Left Alt 完整让给 Create 工具栏，避免与战术轮盘按键冲突
+        boolean holdingManagedBlueprint = mc.player != null
+            && org.espetro.compat.create.CreateBlueprintNbt.isManagedBlueprint(mc.player.getMainHandItem());
+        org.espetro.client.gui.TacticalRadialController.tick(mc, holdingManagedBlueprint ? null : radialKey);
         org.espetro.client.gui.RadioRadialController.tick(mc);
         org.espetro.client.gui.VehicleWheelController.tick(mc);
         org.espetro.client.gui.ResupplyRadialController.tick();
@@ -220,6 +223,7 @@ public class EspetroClient {
         if (mc.screen == null) {
             org.espetro.client.gui.EspetroHudOverlay.render(
                 event.getGuiGraphics(), mc, event.getPartialTick());
+            org.espetro.client.CreateBlueprintHudOverlay.render(event.getGuiGraphics(), mc);
         }
         org.espetro.client.gui.TutorialHudOverlay.render(
             event.getGuiGraphics(), mc, event.getPartialTick());
@@ -246,6 +250,7 @@ public class EspetroClient {
         org.espetro.client.ClientEquipZones.clear();
         org.espetro.client.ClientMedicState.clear();
         org.espetro.client.FortificationPlacementController.clear();
+        org.espetro.compat.create.CreateBlueprintTemplateCache.clear();
         org.espetro.client.FortificationWandOverlay.clear();
         org.espetro.client.vehicle.ClientFriendlyVehicles.clear();
         org.espetro.client.vehicle.VehicleInteractionState.clear();

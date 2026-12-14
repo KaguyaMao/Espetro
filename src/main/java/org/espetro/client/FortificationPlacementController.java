@@ -90,9 +90,18 @@ public final class FortificationPlacementController {
         if (hit instanceof BlockHitResult blockHit && hit.getType() == HitResult.Type.BLOCK) {
             NetworkManager.sendFortificationWork(blockHit.getBlockPos(), build && !remove);
         } else if (hit instanceof EntityHitResult entityHit
-            && org.espetro.vehicle.VehicleManager.isMappedSupplyStation(entityHit.getEntity())) {
+            && isShovelInteractiveEntity(entityHit.getEntity())) {
             NetworkManager.sendFortificationEntityWork(entityHit.getEntity().getUUID(), build && !remove);
         }
+    }
+
+    /** 允许工兵铲对载具补给站及固定武器等所有非玩家实体工事发起修/拆请求（最终由服务端 entityIndex 权威裁决）。 */
+    private static boolean isShovelInteractiveEntity(Entity entity) {
+        if (entity == null || entity instanceof net.minecraft.world.entity.player.Player) {
+            return false;
+        }
+        return org.espetro.vehicle.VehicleManager.isMappedSupplyStation(entity)
+            || entity.hasCustomName();
     }
 
     /** 按一次 R：工事朝向相对玩家再顺时针转 90°（0/90/180/270 循环）。 */
@@ -147,9 +156,11 @@ public final class FortificationPlacementController {
         }
         if (!org.espetro.compat.ConstructionTools.isTool(mc.player.getMainHandItem())) return;
         if (mc.hitResult instanceof EntityHitResult entityHit
-            && org.espetro.vehicle.VehicleManager.isMappedSupplyStation(entityHit.getEntity())) {
-            event.setCanceled(true);
-            event.setSwingHand(false);
+            && isShovelInteractiveEntity(entityHit.getEntity())) {
+            if (org.espetro.vehicle.VehicleManager.isMappedSupplyStation(entityHit.getEntity())) {
+                event.setCanceled(true);
+                event.setSwingHand(false);
+            }
             if (event.isAttack() || event.isUseItem()) {
                 NetworkManager.sendFortificationEntityWork(entityHit.getEntity().getUUID(), event.isAttack());
                 lastWorkTick = mc.level.getGameTime();
@@ -181,17 +192,25 @@ public final class FortificationPlacementController {
         anchor = mc.level.getBlockState(hit.getBlockPos()).is(Blocks.SNOW)
             ? hit.getBlockPos() : hit.getBlockPos().relative(hit.getDirection());
         facing = rotatedFacing(mc);
-        Direction right = facing.getClockWise();
         List<AABB> next = new ArrayList<>(preview.offsets.size());
-        boolean clear = true;
+        List<BlockPos> worldCells = new ArrayList<>(preview.offsets.size());
         for (FortificationPreviewPacket.Offset offset : preview.offsets) {
-            int dx = right.getStepX() * offset.x() + facing.getStepX() * offset.z();
-            int dz = right.getStepZ() * offset.x() + facing.getStepZ() * offset.z();
-            BlockPos pos = anchor.offset(dx, offset.y(), dz);
+            // 与服务端 FortificationTransform.rotate 保持完全一致的坐标旋转手性
+            BlockPos rotated = org.espetro.bastion.FortificationTransform.rotate(
+                new BlockPos(offset.x(), offset.y(), offset.z()), facing);
+            BlockPos pos = anchor.offset(rotated);
+            worldCells.add(pos);
             next.add(new AABB(pos).inflate(0.002D));
-            // 与服务端一致：地图方块不再阻止放置（落地时直接顶掉占位方块），只拦活体实体
-            if (!mc.level.getEntities((Entity) null, new AABB(pos), entity -> entity != mc.player
-                && entity instanceof LivingEntity && entity.isAlive()).isEmpty()) clear = false;
+        }
+        AABB union = org.espetro.bastion.FortificationPlacementValidator.computeCombinedBounds(worldCells);
+        boolean clear = true;
+        if (union != null) {
+            List<Entity> candidates = mc.level.getEntities((Entity) null, union, entity -> entity != mc.player
+                && entity instanceof LivingEntity && entity.isAlive());
+            if (!candidates.isEmpty()) {
+                clear = !org.espetro.bastion.FortificationPlacementValidator.anyBoxIntersectsCells(
+                    candidates.stream().map(Entity::getBoundingBox).toList(), worldCells);
+            }
         }
         boxes = List.copyOf(next);
         valid = clear;

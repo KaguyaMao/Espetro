@@ -56,6 +56,26 @@ public final class MainBaseProtection {
         return isWithinHorizontalRadius(entity.getX(), entity.getZ(), spawn.x, spawn.z, radius);
     }
 
+    /**
+     * 判断指定世界水平坐标是否落在任一阵营（ATTACK / DEFEND）主基地保护半径内。
+     * 供工事放置等玩法校验复用，避免在主基地出生点范围内搭建工事。
+     */
+    public static boolean isInsideAnyMainBase(@Nullable ServerLevel level, double x, double z) {
+        if (level == null || !BattlefieldContext.isActiveBattlefield(level)) {
+            return false;
+        }
+        double radius = GameConfig.getMainBaseInvulnerabilityRadius();
+        if (radius <= 0.0) {
+            return false;
+        }
+        SpawnPointConfig.SpawnPoint attack = SpawnPointConfig.getSpawnPoint("ATTACK");
+        if (attack != null && isWithinHorizontalRadius(x, z, attack.x, attack.z, radius)) {
+            return true;
+        }
+        SpawnPointConfig.SpawnPoint defend = SpawnPointConfig.getSpawnPoint("DEFEND");
+        return defend != null && isWithinHorizontalRadius(x, z, defend.x, defend.z, radius);
+    }
+
     static boolean isWithinHorizontalRadius(double x, double z, double centerX, double centerZ,
                                             double radius) {
         if (radius <= 0.0) {

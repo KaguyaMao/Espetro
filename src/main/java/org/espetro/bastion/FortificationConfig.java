@@ -1211,6 +1211,12 @@ public final class FortificationConfig {
          * 仍然保留 required_progress 作为结构值/耐久上限与摧毁结算的依据。
          */
         public boolean instant;
+        /**
+         * 自动施工耗时（秒）：>0 表示放置占位块后自动推进进度直至变为真实方块
+         * （期间仍允许己方用工兵铲左键加速、敌我右键拆除）；0 表示仅依赖工兵铲手工建造。
+         */
+        @SerializedName("auto_build_seconds")
+        public int autoBuildSeconds = 10;
 
         void normalize(List<String> errors, String path) {
             requiredProgress = boundedPositive(requiredProgress, 1_000_000,
@@ -1219,6 +1225,8 @@ public final class FortificationConfig {
                 path + ".build_per_hit", errors);
             removePerHit = boundedPositive(removePerHit, requiredProgress,
                 path + ".remove_per_hit", errors);
+            autoBuildSeconds = boundedNonNegative(autoBuildSeconds, 600,
+                path + ".auto_build_seconds", errors);
         }
     }
 

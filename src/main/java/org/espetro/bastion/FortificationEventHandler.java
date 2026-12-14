@@ -75,7 +75,7 @@ public final class FortificationEventHandler {
     @SubscribeEvent
     public static void onServerTickEnd(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
-        FortificationManager.getInstance().settleExplosionDamage(Espetro.getServer());
+        FortificationManager.getInstance().tickPipeline(Espetro.getServer());
     }
 
     /** 炮弹/导弹等投射物直接命中工事方块或工事实体时扣除完整度。 */

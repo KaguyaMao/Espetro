@@ -6,6 +6,7 @@ import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
@@ -21,7 +22,10 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import javax.annotation.Nullable;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -233,8 +237,112 @@ final class FortificationTemplateCompiler {
             rotations.put(direction, new OrientedTemplate(List.copyOf(orientedBlocks),
                 List.copyOf(orientedEntities), List.copyOf(footprint), bounds));
         }
+        byte[] cleanBlueprintGz = buildCompressedCleanBlueprint(size, rawBlocks);
+        String blueprintHash = shortSha256(cleanBlueprintGz);
         return new CompiledTemplate(id, placement.paletteIndex, size, damageableParts,
-            Map.copyOf(rotations));
+            Map.copyOf(rotations), List.copyOf(rawBlocks), List.copyOf(entities),
+            cleanBlueprintGz, blueprintHash);
+    }
+
+    /**
+     * 基于已完成安全清洗的方块清单重建标准 Minecraft Structure NBT 并 Gzip 压缩，
+     * 专供 Create 蓝图全息预览与客户端内存缓存使用，杜绝未清洗 NBT 或危险方块下发。
+     */
+    static byte[] buildCompressedCleanBlueprint(Vec3i size, List<RawBlock> rawBlocks) throws IOException {
+        CompoundTag root = new CompoundTag();
+        ListTag sizeTag = new ListTag();
+        sizeTag.add(IntTag.valueOf(Math.max(1, size.getX())));
+        sizeTag.add(IntTag.valueOf(Math.max(1, size.getY())));
+        sizeTag.add(IntTag.valueOf(Math.max(1, size.getZ())));
+        root.put("size", sizeTag);
+
+        Map<BlockState, Integer> paletteMap = new LinkedHashMap<>();
+        ListTag paletteTag = new ListTag();
+        ListTag blocksTag = new ListTag();
+        for (RawBlock raw : rawBlocks) {
+            if (raw.touch == Touch.IGNORE) {
+                continue;
+            }
+            BlockState visualState = raw.touch == Touch.EXPLICIT_AIR
+                ? Blocks.AIR.defaultBlockState()
+                : raw.state;
+            int paletteIndex = paletteMap.computeIfAbsent(visualState, state -> {
+                int idx = paletteTag.size();
+                paletteTag.add(NbtUtils.writeBlockState(state));
+                return idx;
+            });
+            CompoundTag blockEntry = new CompoundTag();
+            ListTag posTag = new ListTag();
+            posTag.add(IntTag.valueOf(raw.local.getX()));
+            posTag.add(IntTag.valueOf(raw.local.getY()));
+            posTag.add(IntTag.valueOf(raw.local.getZ()));
+            blockEntry.put("pos", posTag);
+            blockEntry.putInt("state", paletteIndex);
+            if (raw.blockEntity != null) {
+                blockEntry.put("nbt", raw.blockEntity.copy());
+            }
+            blocksTag.add(blockEntry);
+        }
+        root.put("palette", paletteTag);
+        root.put("blocks", blocksTag);
+        root.put("entities", new ListTag());
+        return compressNbt(root);
+    }
+
+    /** 为纯实体型工事合成 1×1×1 轻量占位 Structure NBT，供 Create 蓝图选点预览。 */
+    static byte[] buildEntityPlaceholderBlueprintGz() {
+        CompoundTag root = new CompoundTag();
+        ListTag sizeTag = new ListTag();
+        sizeTag.add(IntTag.valueOf(1));
+        sizeTag.add(IntTag.valueOf(1));
+        sizeTag.add(IntTag.valueOf(1));
+        root.put("size", sizeTag);
+
+        ListTag paletteTag = new ListTag();
+        CompoundTag blockStateTag = new CompoundTag();
+        blockStateTag.putString("Name", "espetro:onbuilding");
+        CompoundTag props = new CompoundTag();
+        props.putString("stage", "0");
+        blockStateTag.put("Properties", props);
+        paletteTag.add(blockStateTag);
+        root.put("palette", paletteTag);
+
+        ListTag blocksTag = new ListTag();
+        CompoundTag blockEntry = new CompoundTag();
+        ListTag posTag = new ListTag();
+        posTag.add(IntTag.valueOf(0));
+        posTag.add(IntTag.valueOf(0));
+        posTag.add(IntTag.valueOf(0));
+        blockEntry.put("pos", posTag);
+        blockEntry.putInt("state", 0);
+        blocksTag.add(blockEntry);
+        root.put("blocks", blocksTag);
+        root.put("entities", new ListTag());
+        try {
+            return compressNbt(root);
+        } catch (IOException e) {
+            return new byte[0];
+        }
+    }
+
+    private static byte[] compressNbt(CompoundTag tag) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(512);
+        NbtIo.writeCompressed(tag, out);
+        return out.toByteArray();
+    }
+
+    static String shortSha256(byte[] bytes) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(bytes == null ? new byte[0] : bytes);
+            StringBuilder sb = new StringBuilder(32);
+            for (int i = 0; i < Math.min(16, digest.length); i++) {
+                sb.append(String.format(Locale.ROOT, "%02x", digest[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(java.util.Arrays.hashCode(bytes));
+        }
     }
 
     private static ListTag selectPalette(CompoundTag template, int index) {
@@ -279,7 +387,11 @@ final class FortificationTemplateCompiler {
 
     record CompiledTemplate(ResourceLocation id, int paletteIndex, Vec3i size,
                             int damageablePartCount,
-                            Map<Direction, OrientedTemplate> rotations) {
+                            Map<Direction, OrientedTemplate> rotations,
+                            List<RawBlock> rawBlocks,
+                            List<CompiledEntity> rawEntities,
+                            byte[] cleanBlueprintNbtGz,
+                            String blueprintHash) {
         OrientedTemplate oriented(Direction facing) {
             OrientedTemplate result = rotations.get(facing);
             if (result == null) throw new IllegalArgumentException("facing must be horizontal");
@@ -306,7 +418,7 @@ final class FortificationTemplateCompiler {
                           ResourceLocation type, CompoundTag visualNbt, boolean damageable) {
     }
 
-    private record RawBlock(int index, BlockPos local, BlockState state,
-                            @Nullable CompoundTag blockEntity, Touch touch) {
+    record RawBlock(int index, BlockPos local, BlockState state,
+                    @Nullable CompoundTag blockEntity, Touch touch) {
     }
 }
